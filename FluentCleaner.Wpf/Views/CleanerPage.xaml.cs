@@ -13,11 +13,12 @@ public partial class CleanerPage : UserControl, ISearchablePage, IPageActions
 {
     public CleanerPageViewModel ViewModel { get; } = new();
 
-    // Module 1: process-name lookup moves out of the View. Module 2 will
-    // wrap the MessageBox in IDialogService; for now we still call
-    // MessageBox.Show directly here so the diff stays focused on one
-    // module at a time.
+    // Module 1: process-name lookup moves out of the View.
     private readonly IBrowserDetectionService _browserDetection = new BrowserDetectionService();
+    // Module 2: MessageBox wrapping. The View no longer references
+    // System.Windows.MessageBox directly (the AI-explanation Window
+    // dialog stays inline — it's a streaming dialog, not a confirmation).
+    private readonly IDialogService _dialog = new MessageBoxDialogService();
 
     private bool _loaded;
 
@@ -276,7 +277,6 @@ public partial class CleanerPage : UserControl, ISearchablePage, IPageActions
 
     private Task<bool> CheckRunningBrowsersAsync(IEnumerable<CleanerEntryViewModel>? selectedEntries = null)
     {
-    {
         var selectedCodes = (selectedEntries ?? ViewModel.Categories.SelectMany(c => c.Entries).Where(x => x.IsSelected))
             .Select(x => x.Entry.LangSecRef ?? -1);
 
@@ -287,14 +287,10 @@ public partial class CleanerPage : UserControl, ISearchablePage, IPageActions
 
         if (running.Count == 0) return Task.FromResult(true);
 
-        var result = MessageBox.Show(
-            ResourceService.Fmt("DlgBrowsersMessage", string.Join(", ", running)),
+        return _dialog.ConfirmAsync(
             ResourceService.Get("DlgBrowsersTitle"),
-            MessageBoxButton.YesNo,
-            MessageBoxImage.Warning,
-            MessageBoxResult.No);
-
-        return Task.FromResult(result == MessageBoxResult.Yes);
+            ResourceService.Fmt("DlgBrowsersMessage", string.Join(", ", running)),
+            DialogSeverity.Warning);
     }
 
     private Task<bool> ConfirmWarningsAsync(IReadOnlyList<string> warnings)
@@ -305,13 +301,9 @@ public partial class CleanerPage : UserControl, ISearchablePage, IPageActions
             + $"{Environment.NewLine}{Environment.NewLine}"
             + string.Join($"{Environment.NewLine}{Environment.NewLine}", warnings);
 
-        var result = MessageBox.Show(
-            text,
+        return _dialog.ConfirmAsync(
             ResourceService.Get("DlgWarningTitle"),
-            MessageBoxButton.YesNo,
-            MessageBoxImage.Warning,
-            MessageBoxResult.No);
-
-        return Task.FromResult(result == MessageBoxResult.Yes);
+            text,
+            DialogSeverity.Warning);
     }
 }
