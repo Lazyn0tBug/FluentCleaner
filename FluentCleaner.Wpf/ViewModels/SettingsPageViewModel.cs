@@ -1,8 +1,10 @@
 using FluentCleaner.Models;
 using FluentCleaner.Services;
+using FluentCleaner.Views;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.Globalization;
 using System.Net.Http;
 
@@ -402,4 +404,271 @@ public partial class SettingsPageViewModel : ObservableObject
         }
         catch { return ""; }
     }
+
+    // ---- Module 7: file pickers (Commands take the dialog's chosen path).
+    // The dialog itself stays in the View (Microsoft.Win32.* is WPF-specific)
+    // and hands the path to the VM command. No business logic in the View.
+
+    [RelayCommand]
+    private void BrowseCustomPath(string? path)
+    {
+        if (!string.IsNullOrWhiteSpace(path)) CustomPath = path;
+    }
+
+    [RelayCommand]
+    private void ExportSettings(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return;
+        try
+        {
+            AppSettings.ExportTo(path);
+            StatusText = ResourceService.Fmt("St_ExportSuccess", System.IO.Path.GetFileName(path));
+        }
+        catch (Exception ex)
+        {
+            StatusText = ResourceService.Fmt("St_ExportFailed", ex.Message);
+        }
+    }
+
+    [RelayCommand]
+    private void ImportSettings(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return;
+        try
+        {
+            AppSettings.ImportFrom(path);
+            Refresh();
+            StatusText = ResourceService.Fmt("St_ImportSuccess", System.IO.Path.GetFileName(path));
+        }
+        catch (Exception ex)
+        {
+            StatusText = ResourceService.Fmt("St_ImportFailed", ex.Message);
+        }
+    }
+
+    // ---- Module 6: scheduled cleaning orchestration ---------------------
+
+    [ObservableProperty] private bool _schedulerEnabled;
+    [ObservableProperty] private int _schedulerFrequency;        // 0=Daily, 1=Weekly, 2=Logon
+    [ObservableProperty] private int _schedulerHour;             // 0..23
+    [ObservableProperty] private int _schedulerMinute;           // 0,5,10,...,55
+    [ObservableProperty] private bool _schedulerShutdownAfter;
+    [ObservableProperty] private string _schedulerStatusText = "";
+    [ObservableProperty] private string _schedulerResultText = "";
+
+    public ObservableCollection<string> SchedulerFrequencyItems { get; } = new();
+    public ObservableCollection<string> SchedulerHourItems      { get; } = new();
+    public ObservableCollection<string> SchedulerMinuteItems    { get; } = new();
+
+    private bool _schedulerBusy;
+
+    // Called by the View after the VM is wired up (Loaded handler).
+    // Populates ComboBox items and reads saved scheduler state from
+    // AppSettings — both pieces of work that used to live in the View.
+    public async Task LoadSchedulerAsync()
+    {
+        SchedulerFrequencyItems.Clear();
+        SchedulerFrequencyItems.Add(ResourceService.Get("Scheduler_FreqDaily"));
+        SchedulerFrequencyItems.Add(ResourceService.Get("Scheduler_FreqWeekly"));
+        SchedulerFrequencyItems.Add(ResourceService.Get("Scheduler_FreqLogon"));
+
+        for (var h = 0;  h < 24; h++) SchedulerHourItems.Add(h.ToString("D2"));
+        for (var m = 0;  m < 12; m++) SchedulerMinuteItems.Add((m * 5).ToString("D2"));
+
+        var settings = AppSettings.Instance;
+        SchedulerFrequency = settings.ModernSchedulerFrequency switch
+        {
+            "Weekly" => 1,
+            "Logon"  => 2,
+            _        => 0,
+        };
+
+        if (TimeSpan.TryParse(settings.ModernSchedulerTime, out var time))
+        {
+            SchedulerHour   = time.Hours;
+            SchedulerMinute = (time.Minutes / 5) * 5;
+        }
+        else
+        {
+            SchedulerHour   = 3;
+            SchedulerMinute = 0;
+        }
+
+        SchedulerShutdownAfter = settings.ModernSchedulerShutdownAfter;
+
+        var exists = await Task.Run(TaskSchedulerService.Exists);
+        SchedulerEnabled = exists;
+        SchedulerStatusText = ResourceService.Get(
+            exists ? "Scheduler_StatusActive" : "Scheduler_StatusInactive");
+        SchedulerResultText = "";
+    }
+
+    [RelayCommand]
+    private async Task SchedulerApplyAsync()
+    {
+        if (_schedulerBusy) return;
+        _schedulerBusy = true;
+        SchedulerResultText = ResourceService.Get("Scheduler_Applying");
+
+        var settings = AppSettings.Instance;
+        settings.ModernSchedulerFrequency = SchedulerFrequency switch
+        {
+            1 => "Weekly",
+            2 => "Logon",
+            _ => "Daily",
+        };
+        settings.ModernSchedulerTime = $"{SchedulerHour:D2}:{SchedulerMinute:D2}";
+        settings.ModernSchedulerShutdownAfter = SchedulerShutdownAfter;
+        settings.Save();
+
+        (bool Ok, string Message) result;
+        try
+        {
+            if (!SchedulerEnabled)
+                result = await Task.Run(TaskSchedulerService.Delete);
+            else
+            {
+                var frequency = SchedulerFrequency switch
+                {
+                    1 => SchedulerFrequency.Weekly,
+                    2 => SchedulerFrequency.Logon,
+                    _ => SchedulerFrequency.Daily,
+                };
+                result = await Task.Run(() => TaskSchedulerService.CreateOrUpdate(
+                    frequency, new TimeSpan(SchedulerHour, SchedulerMinute, 0), SchedulerShutdownAfter));
+            }
+        }
+        catch (Exception ex)
+        {
+            result = (false, ex.Message);
+        }
+
+        SchedulerResultText = $"{(result.Ok ? "✓" : "✗")} {result.Message}";
+        SchedulerStatusText = ResourceService.Get(
+            (await Task.Run(TaskSchedulerService.Exists)) ? "Scheduler_StatusActive" : "Scheduler_StatusInactive");
+        _schedulerBusy = false;
+    }
+
+    // ---- Module 7: Process.Start -------------------------------
+
+    [RelayCommand]
+    private static void OpenTaskScheduler()
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo("taskschd.msc") { UseShellExecute = true });
+        }
+        catch { /* ignored; opening the snap-in is best-effort */ }
+    }
+
+    // ---- Module 2-ish: AI provider key vault ---------------------
+    // PasswordBox.Password isn't bindable, so the View reads it on click
+    // and hands the typed value to StashApiKey (called by both Save and
+    // Test). All actual mutation + network calls live here.
+
+    [ObservableProperty] private string _selectedAiProvider = "Groq";
+    [ObservableProperty] private string _aiTestResult = "";
+    [ObservableProperty] private Visibility _aiTestResultVisibility = Visibility.Collapsed;
+
+    // Called by the View's Loaded after wiring up the three key fields.
+    public void LoadAiSettings()
+    {
+        _groqKey       = AppSettings.Instance.GroqApiKey     ?? "";
+        _openAiKey     = AppSettings.Instance.OpenAiApiKey    ?? "";
+        _anthropicKey  = AppSettings.Instance.AnthropicApiKey ?? "";
+        _currentProvider = AppSettings.Instance.AiProvider is "OpenAI" or "Anthropic"
+            ? AppSettings.Instance.AiProvider
+            : "Groq";
+        OnPropertyChanged(nameof(SelectedAiProvider));
+        AiTestResult = "";
+        AiTestResultVisibility = Visibility.Collapsed;
+    }
+
+    // Saves whichever provider key the user just typed into the right slot,
+    // then mirrors the change to AppSettings.
+    public void StashApiKey(string typed)
+    {
+        typed = typed?.Trim() ?? "";
+        switch (_currentProvider)
+        {
+            case "OpenAI":   _openAiKey    = typed; break;
+            case "Anthropic": _anthropicKey = typed; break;
+            default:          _groqKey      = typed; break;
+        }
+    }
+
+    [RelayCommand]
+    private void ApiKeySave()
+    {
+        var settings = AppSettings.Instance;
+        settings.AiProvider      = _currentProvider;
+        settings.GroqApiKey       = _groqKey.Length       == 0 ? null : _groqKey;
+        settings.OpenAiApiKey     = _openAiKey.Length     == 0 ? null : _openAiKey;
+        settings.AnthropicApiKey  = _anthropicKey.Length  == 0 ? null : _anthropicKey;
+        settings.Save();
+    }
+
+    [RelayCommand]
+    private async Task ApiKeyTestAsync(string? key)
+    {
+        key = (key ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(key))
+        {
+            AiTestResult = ResourceService.Get("St_ApiKeyMissing");
+            AiTestResultVisibility = Visibility.Visible;
+            return;
+        }
+
+        AiTestResult = ResourceService.Get("St_ApiKeyTesting");
+        AiTestResultVisibility = Visibility.Visible;
+        AiTestResult = await AiExplainer.TestKeyAsync(key, _currentProvider);
+    }
+
+    public void SetAiProvider(string provider)
+    {
+        _currentProvider = provider;
+        AppSettings.Instance.AiProvider = provider;
+        AppSettings.Instance.Save();
+        OnPropertyChanged(nameof(SelectedAiProvider));
+    }
+
+    // ---- Module 8: IPageActions -------------------------------------
+
+    // SettingsPage-specific [..] flyout actions. CleanerPage's
+    // SelectAll/Expand/Collapse/Sort don't apply here; only
+    // settings-management actions make sense.
+    public void BuildActions(IList<PageAction> actions)
+    {
+        actions.Add(new PageAction(ResourceService.Get("St_SettingsMenuExport"),
+            () => ExportSettingsCommand.Execute(null)));
+        actions.Add(new PageAction(ResourceService.Get("St_SettingsMenuImport"),
+            () => ImportSettingsCommand.Execute(null)));
+        actions.Add(new PageAction("---", null!, IsEnabled: false));
+        actions.Add(new PageAction(ResourceService.Get("St_SettingsMenuResetDefaults"),
+            () => ResetToDefaultsCommand.Execute(null)));
+    }
+
+    [RelayCommand]
+    private void ResetToDefaults()
+    {
+        // Wipes all settings and rebuilds a fresh AppSettings instance.
+        // Round 2 will replace this with a real IAppSettings reset.
+        var path = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "FluentCleaner", "settings.json");
+        try { if (File.Exists(path)) File.Delete(path); } catch { }
+        AppSettings.Reload();
+        Refresh();
+        StatusText = ResourceService.Get("St_SettingsReset");
+    }
+}
+
+// Alias so the file can keep the local name in the partial above without
+// colliding with the global TaskSchedulerService type.
+file static class _SchedulerAlias
+{
+    // The original WinForms Winapp2.SchedulerFrequency lives in
+    // Services/TaskSchedulerService.cs. We just import it as an alias.
+    // (This block is intentionally empty — it's a placeholder for future
+    //  per-file aliases if needed.)
 }

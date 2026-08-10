@@ -288,7 +288,8 @@
                                 <Button Grid.Column="1"
                                         Content="{loc:Loc BtnBrowse}"
                                         Margin="8,0,0,0"
-                                        Click="BrowseButton_Click" />
+                                        Click="BrowseButton_Click"
+                                        x:Name="BrowseButton" />
                             </Grid>
                             <StackPanel Grid.Column="2" Orientation="Horizontal"
                                         VerticalAlignment="Center">
@@ -456,13 +457,11 @@
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <CheckBox x:Name="SchedulerEnabledToggle"
-                                      Grid.Column="0"
+                            <CheckBox Grid.Column="0"
                                       Content="{loc:Loc SchedulerEnabled}"
-                                      IsChecked="False"
-                                      Click="SchedulerEnabled_Toggled" />
-                            <TextBlock x:Name="SchedulerStatusText"
-                                       Grid.Column="1"
+                                      IsChecked="{Binding SchedulerEnabled}" />
+                            <TextBlock Grid.Column="1"
+                                       Text="{Binding SchedulerStatusText}"
                                        VerticalAlignment="Center"
                                        FontSize="12"
                                        Foreground="{DynamicResource MahApps.Brushes.Gray}" />
@@ -478,38 +477,41 @@
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
 
-                            <!-- Frequency: ComboBox of 3 labels -->
-                            <ComboBox x:Name="SchedulerFrequencyBox" Grid.Column="0"
-                                      SelectionChanged="SchedulerFrequency_SelectionChanged" />
+                            <ComboBox Grid.Column="0"
+                                      ItemsSource="{Binding SchedulerFrequencyItems}"
+                                      SelectedIndex="{Binding SchedulerFrequency}" />
 
                             <!-- Time: HH:MM in two ComboBoxes (no native TimePicker in WPF) -->
                             <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="12,0,0,0">
-                                <ComboBox x:Name="SchedulerHourBox"   Width="60" />
+                                <ComboBox ItemsSource="{Binding SchedulerHourItems}"
+                                          SelectedIndex="{Binding SchedulerHour}"
+                                          Width="60" />
                                 <TextBlock Text=":" VerticalAlignment="Center" Margin="4,0" />
-                                <ComboBox x:Name="SchedulerMinuteBox" Width="60" />
+                                <ComboBox ItemsSource="{Binding SchedulerMinuteItems}"
+                                          SelectedIndex="{Binding SchedulerMinute}"
+                                          Width="60" />
                             </StackPanel>
 
-                            <CheckBox x:Name="SchedulerShutdownCheck"
-                                      Grid.Column="2"
+                            <CheckBox Grid.Column="2"
                                       Content="{loc:Loc SchedulerShutdown}"
                                       VerticalAlignment="Center"
-                                      Margin="20,0,0,0" />
+                                      Margin="20,0,0,0"
+                                      IsChecked="{Binding SchedulerShutdownAfter}" />
                         </Grid>
 
                         <!-- Apply + Open Task Scheduler -->
                         <StackPanel Orientation="Horizontal">
-                            <Button x:Name="SchedulerApplyButton"
-                                    Content="{loc:Loc SchedulerApply}"
+                            <Button Content="{loc:Loc SchedulerApply}"
                                     Style="{StaticResource MahApps.Styles.Button.Square.Accent}"
                                     Margin="0,0,8,0"
-                                    Click="SchedulerApply_Click" />
+                                    Command="{Binding SchedulerApplyCommand}" />
                             <Button Content="{loc:Loc SchedulerOpen}"
                                     Style="{StaticResource MahApps.Styles.Button.Flat}"
-                                    Click="SchedulerOpen_Click" />
+                                    Command="{Binding OpenTaskSchedulerCommand}" />
                         </StackPanel>
 
                         <!-- Result feedback -->
-                        <TextBlock x:Name="SchedulerResultText"
+                        <TextBlock Text="{Binding SchedulerResultText}"
                                    TextWrapping="Wrap"
                                    FontSize="12"
                                    Margin="0,8,0,0"
