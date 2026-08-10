@@ -519,18 +519,101 @@
             </StackPanel>
 
             <!-- ===================================================== -->
-            <!-- AI explanations  [Phase 4b]                            -->
+            <!-- AI explanations                                        -->
             <!-- ===================================================== -->
             <StackPanel Margin="0,8,0,0">
-                <TextBlock Style="{StaticResource SectionTitle}" Text="{loc:Loc SectionAI}" />
+                <!-- title + opt-in / preview badges -->
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Style="{StaticResource SectionTitle}" Text="{loc:Loc SectionAI}" />
+                    <Border Background="{DynamicResource MahApps.Brushes.SystemAccent}"
+                            CornerRadius="3" Padding="4,1" Margin="8,0,0,0" VerticalAlignment="Center">
+                        <TextBlock Text="{loc:Loc LblAIOptIn}" FontSize="10" Foreground="White" />
+                    </Border>
+                    <Border Background="{DynamicResource MahApps.Brushes.Accent}"
+                            CornerRadius="3" Padding="4,1" Margin="4,0,0,0" VerticalAlignment="Center">
+                        <TextBlock Text="{loc:Loc LblAIPreview}" FontSize="10" Foreground="White" />
+                    </Border>
+                </StackPanel>
+
                 <TextBlock Style="{StaticResource SectionDescription}" Text="{loc:Loc LblAIDesc}" />
+
+                <Button Content="{loc:Loc BtnAIDiscussion}"
+                        Margin="0,0,0,8"
+                        Style="{StaticResource MahApps.Styles.Button.Flat}"
+                        HorizontalAlignment="Left"
+                        Click="Link_AIDiscussion" />
+
                 <Border Style="{StaticResource SettingsCardBorder}">
-                    <TextBlock Text="AI provider dropdown + key vault UI deferred to Phase 4b.
-                                    AiExplainer.TestKeyAsync already works, just needs the
-                                    WPF equivalents of PasswordBox + provider switch."
-                            TextWrapping="Wrap"
-                            FontSize="12"
-                            Foreground="{DynamicResource MahApps.Brushes.Gray}" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <!-- Icon -->
+                        <TextBlock Grid.RowSpan="2" Grid.Column="0"
+                                   FontFamily="Segoe MDL2 Assets"
+                                   Text="&#xE899;"
+                                   FontSize="18"
+                                   Foreground="{DynamicResource MahApps.Brushes.Accent}"
+                                   VerticalAlignment="Center"
+                                   Margin="0,0,12,0" />
+
+                        <!-- Provider picker -->
+                        <ComboBox x:Name="AiProviderBox"
+                                  Grid.Row="0" Grid.Column="1"
+                                  Width="160"
+                                  HorizontalAlignment="Left"
+                                  Margin="0,0,0,8"
+                                  SelectionChanged="AiProvider_SelectionChanged" />
+
+                        <!-- API key input -->
+                        <PasswordBox x:Name="ApiKeyBox"
+                                     Grid.Row="1" Grid.Column="1"
+                                     FontFamily="Consolas" FontSize="12"
+                                     VerticalAlignment="Center" />
+
+                        <!-- Save + Test -->
+                        <StackPanel Grid.Row="1" Grid.Column="2"
+                                    Orientation="Horizontal"
+                                    VerticalAlignment="Center" Margin="8,0">
+                            <Button Content="{loc:Loc BtnSaveApiKey}"
+                                    Style="{StaticResource MahApps.Styles.Button.Square.Accent}"
+                                    Margin="0,0,4,0"
+                                    Click="ApiKeySave_Click" />
+                            <Button x:Name="btnTestKey"
+                                    Content="{loc:Loc BtnTestApiKey}"
+                                    Click="ApiKeyTest_Click" />
+                        </StackPanel>
+
+                        <!-- Get API key link -->
+                        <Button x:Name="btnGetApiKey"
+                                Grid.Row="1" Grid.Column="3"
+                                Content="{loc:Loc BtnGetApiKey}"
+                                Style="{StaticResource MahApps.Styles.Button.Flat}"
+                                VerticalAlignment="Center"
+                                Click="Link_GetApiKey" />
+                    </Grid>
+                </Border>
+
+                <!-- Test result -->
+                <TextBlock x:Name="lblApiTestResult"
+                           FontSize="12" TextWrapping="Wrap"
+                           Margin="0,6,0,0"
+                           Visibility="Collapsed"
+                           Foreground="{DynamicResource MahApps.Brushes.Gray}" />
+
+                <!-- Custom Cleaner AI hint -->
+                <Border Style="{StaticResource SettingsCardBorder}" Margin="0,8,0,0">
+                    <TextBlock Text="{loc:Loc LblAICustomHint}"
+                               TextWrapping="Wrap" FontSize="12"
+                               Foreground="{DynamicResource MahApps.Brushes.Gray}" />
                 </Border>
             </StackPanel>
 

@@ -20,8 +20,8 @@ public partial class SettingsPage : UserControl, IPageActions
         {
             ViewModel.Refresh();           // sync database toggles, paths, theme from settings
             await LoadSchedulerSettingsAsync();
+            LoadAiSettings();
             // TODO Phase 4b: silent update check (CheckForUpdateAsync(silent: true))
-            // TODO Phase 4b: load AI provider state (LoadAiSettings)
             await Task.CompletedTask;
         };
     }
@@ -246,5 +246,104 @@ public partial class SettingsPage : UserControl, IPageActions
             Process.Start(new ProcessStartInfo("taskschd.msc") { UseShellExecute = true });
         }
         catch { }
+    }
+
+    // --- AI provider ------------------------------------------------------
+
+    private string _groqKey     = "";
+    private string _openAiKey   = "";
+    private string _anthropicKey = "";
+    private string _currentProvider = "Groq";
+
+    private void LoadAiSettings()
+    {
+        _groqKey       = AppSettings.Instance.GroqApiKey     ?? "";
+        _openAiKey     = AppSettings.Instance.OpenAiApiKey    ?? "";
+        _anthropicKey  = AppSettings.Instance.AnthropicApiKey ?? "";
+        _currentProvider = AppSettings.Instance.AiProvider is "OpenAI" or "Anthropic"
+            ? AppSettings.Instance.AiProvider : "Groq";
+
+        AiProviderBox.ItemsSource = new[] { "Groq", "OpenAI", "Anthropic" };
+        AiProviderBox.SelectedItem = _currentProvider;
+        ApplyProviderToUi();
+    }
+
+    private void AiProvider_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_pageReady) return;
+
+        StashCurrentKey();
+        _currentProvider = AiProviderBox.SelectedItem as string ?? "Groq";
+        ApplyProviderToUi();
+
+        AppSettings.Instance.AiProvider = _currentProvider;
+        AppSettings.Instance.Save();
+    }
+
+    // Saves the in-memory key for the *previous* provider so switching tabs
+    // never drops an unsaved edit before the user hits Save.
+    private void StashCurrentKey()
+    {
+        var typed = ApiKeyBox.Password.Trim();
+        switch (_currentProvider)
+        {
+            case "OpenAI":   _openAiKey    = typed; break;
+            case "Anthropic": _anthropicKey = typed; break;
+            default:          _groqKey      = typed; break;
+        }
+    }
+
+    // Updates placeholder + Get-Key link target to match the active provider.
+    private void ApplyProviderToUi()
+    {
+        ApiKeyBox.Password       = _currentProvider == "OpenAI"   ? _openAiKey
+                                  : _currentProvider == "Anthropic" ? _anthropicKey
+                                  : _groqKey;
+        btnGetApiKey.Tag         = _currentProvider;   // used by Link_GetApiKey handler
+
+        lblApiTestResult.Text = "";
+        lblApiTestResult.Visibility = Visibility.Collapsed;
+    }
+
+    private void ApiKeySave_Click(object sender, RoutedEventArgs e)
+    {
+        StashCurrentKey();
+        AppSettings.Instance.AiProvider       = _currentProvider;
+        AppSettings.Instance.GroqApiKey       = _groqKey.Length       == 0 ? null : _groqKey;
+        AppSettings.Instance.OpenAiApiKey     = _openAiKey.Length     == 0 ? null : _openAiKey;
+        AppSettings.Instance.AnthropicApiKey  = _anthropicKey.Length  == 0 ? null : _anthropicKey;
+        AppSettings.Instance.Save();
+    }
+
+    // Sends one short request instead of accepting a key based on its prefix.
+    private async void ApiKeyTest_Click(object sender, RoutedEventArgs e)
+    {
+        var key = ApiKeyBox.Password.Trim();
+        if (string.IsNullOrWhiteSpace(key))
+        {
+            lblApiTestResult.Text = ResourceService.Get("St_ApiKeyMissing");
+            lblApiTestResult.Visibility = Visibility.Visible;
+            return;
+        }
+
+        btnTestKey.IsEnabled        = false;
+        lblApiTestResult.Text       = ResourceService.Get("St_ApiKeyTesting");
+        lblApiTestResult.Visibility = Visibility.Visible;
+        lblApiTestResult.Text       = await AiExplainer.TestKeyAsync(key, _currentProvider);
+        btnTestKey.IsEnabled        = true;
+    }
+
+    private async void Link_AIDiscussion(object sender, RoutedEventArgs e) =>
+        await AppLinks.OpenAsync(AppLinks.Issues);   // reuse Issues URL for the AI discussion link
+
+    private async void Link_GetApiKey(object sender, RoutedEventArgs e)
+    {
+        var url = (btnGetApiKey.Tag as string) switch
+        {
+            "OpenAI"    => "https://platform.openai.com/api-keys",
+            "Anthropic" => "https://console.anthropic.com/settings/keys",
+            _           => "https://console.groq.com/keys",
+        };
+        await AppLinks.OpenAsync(url);
     }
 }
