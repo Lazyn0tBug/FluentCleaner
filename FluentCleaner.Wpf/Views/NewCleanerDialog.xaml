@@ -1,0 +1,92 @@
+<Window x:Class="FluentCleaner.Views.NewCleanerDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:mah="clr-namespace:MahApps.Metro.Controls;assembly=MahApps.Metro"
+        xmlns:loc="clr-namespace:FluentCleaner.MarkupExtensions"
+        Title="{loc:Loc DlgNewCleanerTitleNew}"
+        Width="640" Height="540"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="CanResizeWithGrip"
+        ShowInTaskbar="False">
+
+    <!--
+        WPF port of the WinUI NewCleanerDialog. ContentDialog -> Window.ShowDialog()
+        (returns bool? true = Primary / false/null = Close). The dialog exposes
+        EntryName / EntryContent / IsScript as read-only properties; the caller
+        reads them after ShowDialog() == true.
+    -->
+    <Grid Margin="14">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Type picker: two ToggleButtons acting as radio -->
+        <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,6">
+            <ToggleButton x:Name="btnIni" Content="{loc:Loc DlgNewCleanerTypeIni}"
+                          IsChecked="True" Margin="0,0,4,0"
+                          Click="TypeBtn_Click" />
+            <ToggleButton x:Name="btnPs1" Content="{loc:Loc DlgNewCleanerTypePs1}"
+                          Click="TypeBtn_Click" />
+        </StackPanel>
+
+        <!-- Name -->
+        <TextBox x:Name="nameBox" Grid.Row="1" Margin="0,0,0,6" />
+
+        <!-- AI generate row (hidden when no API key is configured) -->
+        <Grid x:Name="aiRow" Grid.Row="2" Margin="0,0,0,6">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBox x:Name="promptBox" Grid.Column="0" Margin="0,0,6,0" />
+            <Button x:Name="generateBtn" Grid.Column="1"
+                    Content="{loc:Loc DlgNewCleanerGenerate}"
+                    Click="GenerateBtn_Click" />
+        </Grid>
+
+        <!-- Content header row: label + Load template + Test (ini only) -->
+        <Grid Grid.Row="3" Margin="0,4,0,4">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="contentLabel" Grid.Column="0"
+                       VerticalAlignment="Center" FontWeight="SemiBold" />
+            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                <Button x:Name="testBtn" Margin="0,0,12,0"
+                        Click="TestBtn_Click"
+                        Style="{StaticResource MahApps.Styles.Button.Flat}" />
+                <Button Content="{loc:Loc DlgNewCleanerLoadTemplate}"
+                        Click="TemplateBtn_Click"
+                        Style="{StaticResource MahApps.Styles.Button.Flat}" />
+            </StackPanel>
+        </Grid>
+
+        <!-- Content editor -->
+        <TextBox x:Name="contentBox" Grid.Row="4"
+                 AcceptsReturn="True"
+                 TextWrapping="NoWrap"
+                 FontFamily="Consolas"
+                 FontSize="12"
+                 VerticalScrollBarVisibility="Auto" />
+
+        <!-- Bottom action bar -->
+        <StackPanel Grid.Row="5" Orientation="Horizontal"
+                    HorizontalAlignment="Right" Margin="0,10,0,0">
+            <Button Content="{loc:Loc DlgNewCleanerCancel}"
+                    Margin="0,0,8,0" MinWidth="90"
+                    IsCancel="True"
+                    Click="Cancel_Click" />
+            <Button x:Name="saveBtn" Content="{loc:Loc DlgNewCleanerSave}"
+                    MinWidth="90"
+                    Style="{StaticResource MahApps.Styles.Button.Square.Accent}"
+                    IsDefault="True"
+                    Click="Save_Click" />
+        </StackPanel>
+    </Grid>
+</Window>

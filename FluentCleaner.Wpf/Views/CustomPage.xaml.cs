@@ -288,16 +288,30 @@ public partial class CustomPage : UserControl, IPageActions, ISearchablePage
 
     private void ShowEditorAsync(CustomEntryVm? existing)
     {
-        // TODO Phase 4b: wire up NewCleanerDialog (its WinUI XAML needs to
-        // be ported to a WPF Window with the same Name + Content editors).
-        // For now, the user can edit .ini / .ps1 files directly in the
-        // custom folder; the "+ New" button opens it for them.
+        var dialog = new NewCleanerDialog(existing)
+        {
+            Owner = Window.GetWindow(this)   // parent so ShowInTaskbar=False + CenterOwner works
+        };
+
+        if (dialog.ShowDialog() != true) return;
+
+        var name    = dialog.EntryName;
+        var content = dialog.EntryContent;
+        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(content)) return;
+
+        var ext = dialog.IsScript ? ".ps1" : ".ini";
+
         try
         {
             Directory.CreateDirectory(CustomDir);
-            Process.Start(new ProcessStartInfo { FileName = CustomDir, UseShellExecute = true });
+            if (existing is not null && File.Exists(existing.FilePath))
+                File.Delete(existing.FilePath);
+            File.WriteAllText(Path.Combine(CustomDir, name + ext), content);
+            LoadEntries();
         }
-        catch { }
-        _ = existing; // unused until NewCleanerDialog lands
+        catch (Exception ex)
+        {
+            lblStatus.Text = ResourceService.Fmt("St_CustomToggleFailed", ex.Message);
+        }
     }
 }

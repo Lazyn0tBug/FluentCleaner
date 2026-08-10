@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using FluentCleaner.Services;
 using FluentCleaner.ViewModels;
 using Microsoft.Win32;
+using System.Diagnostics;
 
 namespace FluentCleaner.Views;
 
@@ -18,8 +19,8 @@ public partial class SettingsPage : UserControl, IPageActions
         Loaded += async (_, _) =>
         {
             ViewModel.Refresh();           // sync database toggles, paths, theme from settings
+            await LoadSchedulerSettingsAsync();
             // TODO Phase 4b: silent update check (CheckForUpdateAsync(silent: true))
-            // TODO Phase 4b: load scheduler state (LoadSchedulerSettingsAsync)
             // TODO Phase 4b: load AI provider state (LoadAiSettings)
             await Task.CompletedTask;
         };
@@ -103,5 +104,147 @@ public partial class SettingsPage : UserControl, IPageActions
         {
             ViewModel.StatusText = ResourceService.Fmt("St_ImportFailed", ex.Message);
         }
+    }
+
+    // --- Scheduled cleaning ----------------------------------------------
+
+    private bool _pageReady;
+    private bool _schedulerBusy;
+
+    private async Task LoadSchedulerSettingsAsync()
+    {
+        // Populate ComboBoxes once (3 frequencies + 24 hours + 12 five-minute steps)
+        SchedulerFrequencyBox.ItemsSource = new[]
+        {
+            ResourceService.Get("Scheduler_FreqDaily"),
+            ResourceService.Get("Scheduler_FreqWeekly"),
+            ResourceService.Get("Scheduler_FreqLogon"),
+        };
+
+        var hours   = Enumerable.Range(0, 24).Select(h => h.ToString("D2")).ToArray();
+        var minutes = Enumerable.Range(0, 12).Select(m => (m * 5).ToString("D2")).ToArray();
+        SchedulerHourBox.ItemsSource   = hours;
+        SchedulerMinuteBox.ItemsSource = minutes;
+
+        var settings = AppSettings.Instance;
+        SchedulerFrequencyBox.SelectedIndex = settings.ModernSchedulerFrequency switch
+        {
+            "Weekly" => 1,
+            "Logon"  => 2,
+            _        => 0,
+        };
+
+        if (TimeSpan.TryParse(settings.ModernSchedulerTime, out var time))
+        {
+            SchedulerHourBox.SelectedIndex   = time.Hours;
+            SchedulerMinuteBox.SelectedItem  = ((time.Minutes / 5) * 5).ToString("D2");
+        }
+        else
+        {
+            SchedulerHourBox.SelectedIndex   = 3;
+            SchedulerMinuteBox.SelectedItem  = "00";
+        }
+
+        SchedulerShutdownCheck.IsChecked = settings.ModernSchedulerShutdownAfter;
+
+        var exists = await Task.Run(TaskSchedulerService.Exists);
+        SchedulerEnabledToggle.IsChecked = exists;
+        SetSchedulerStatus(exists);
+        SchedulerResultText.Text = "";
+
+        _pageReady = true;
+        UpdateSchedulerControls();
+    }
+
+    private void SchedulerEnabled_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_pageReady) UpdateSchedulerControls();
+    }
+
+    private void SchedulerFrequency_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_pageReady) UpdateSchedulerControls();
+    }
+
+    private void UpdateSchedulerControls()
+    {
+        var enabled = SchedulerEnabledToggle.IsChecked == true;
+        SchedulerFrequencyBox.IsEnabled = enabled;
+        // Time is irrelevant when the trigger is 'Logon' (index 2)
+        var timeEnabled = enabled && SchedulerFrequencyBox.SelectedIndex != 2;
+        SchedulerHourBox.IsEnabled   = timeEnabled;
+        SchedulerMinuteBox.IsEnabled = timeEnabled;
+        SchedulerShutdownCheck.IsEnabled = enabled;
+    }
+
+    private void SaveSchedulerSettings()
+    {
+        var settings = AppSettings.Instance;
+        settings.ModernSchedulerFrequency = SchedulerFrequencyBox.SelectedIndex switch
+        {
+            1 => "Weekly",
+            2 => "Logon",
+            _ => "Daily",
+        };
+        var h = SchedulerHourBox.SelectedIndex is var hh && hh >= 0 ? hh : 3;
+        var m = int.TryParse(SchedulerMinuteBox.SelectedItem as string, out var mm) ? mm : 0;
+        settings.ModernSchedulerTime = $"{h:D2}:{m:D2}";
+        settings.ModernSchedulerShutdownAfter = SchedulerShutdownCheck.IsChecked == true;
+        settings.Save();
+    }
+
+    private void SetSchedulerStatus(bool active) =>
+        SchedulerStatusText.Text = ResourceService.Get(
+            active ? "Scheduler_StatusActive" : "Scheduler_StatusInactive");
+
+    private async void SchedulerApply_Click(object sender, RoutedEventArgs e)
+    {
+        if (_schedulerBusy) return;
+        _schedulerBusy = true;
+        SchedulerApplyButton.IsEnabled = false;
+        SaveSchedulerSettings();
+        SchedulerResultText.Text = ResourceService.Get("Scheduler_Applying");
+
+        (bool Ok, string Message) result;
+        try
+        {
+            if (SchedulerEnabledToggle.IsChecked != true)
+            {
+                result = await Task.Run(TaskSchedulerService.Delete);
+            }
+            else
+            {
+                var frequency = SchedulerFrequencyBox.SelectedIndex switch
+                {
+                    1 => SchedulerFrequency.Weekly,
+                    2 => SchedulerFrequency.Logon,
+                    _ => SchedulerFrequency.Daily,
+                };
+                var h = SchedulerHourBox.SelectedIndex >= 0 ? SchedulerHourBox.SelectedIndex : 3;
+                var m = int.TryParse(SchedulerMinuteBox.SelectedItem as string, out var mm) ? mm : 0;
+                var scheduledTime = new TimeSpan(h, m, 0);
+                var shutdownAfter = SchedulerShutdownCheck.IsChecked == true;
+                result = await Task.Run(() => TaskSchedulerService.CreateOrUpdate(
+                    frequency, scheduledTime, shutdownAfter));
+            }
+        }
+        catch (Exception ex)
+        {
+            result = (false, ex.Message);
+        }
+
+        SchedulerResultText.Text = $"{(result.Ok ? "✓" : "✗")} {result.Message}";
+        SetSchedulerStatus(await Task.Run(TaskSchedulerService.Exists));
+        SchedulerApplyButton.IsEnabled = true;
+        _schedulerBusy = false;
+    }
+
+    private void SchedulerOpen_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo("taskschd.msc") { UseShellExecute = true });
+        }
+        catch { }
     }
 }
