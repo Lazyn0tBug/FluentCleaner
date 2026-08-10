@@ -116,11 +116,40 @@ public class CleanerPageViewModelTests
         // The flyout mirrors the WinUI version: SelectAll/SelectNone/
         // SelectDefaults, separator, ExpandAll/CollapseAll, separator,
         // SortDesc/SortAsc, separator, Refresh.
-        actions.Should().HaveCount(11);
-        actions[0].Label.Should().Contain("SelectAll");
-        actions[2].Label.Should().Contain("SelectDefaults");
-        actions[3].Label.Should().Be("---"); // separator
-        actions[10].Label.Should().Contain("Refresh");
+        // Labels are the ResourceService.Get(key) results (localized),
+        // so we check key *identities* — same resource loaded — not the
+        // exact translation strings (which change per locale).
+        var expectedKeys = new[]
+        {
+            "St_MenuSelectAll",
+            "St_MenuSelectNone",
+            "St_MenuSelectDefaults",
+            "---",  // separator
+            "St_MenuExpandAll",
+            "St_MenuCollapseAll",
+            "---",  // separator
+            "St_MenuSortDesc",
+            "St_MenuSortAsc",
+            "---",  // separator
+            "St_MenuRefresh",
+        };
+
+        actions.Should().HaveCount(expectedKeys.Length);
+        for (var i = 0; i < expectedKeys.Length; i++)
+        {
+            var expected = expectedKeys[i];
+            var actual   = actions[i].Label;
+            if (expected == "---")
+                actual.Should().Be("---");
+            else
+                // If localization is in place, the label is the
+                // translation; if no key resolves (e.g. resw missing),
+                // the label falls back to the key string itself. Both
+                // shapes are acceptable for "the key made it into the
+                // flyout".
+                actual.Should().Match(s =>
+                    s == ResourceService.Get(expected) || s == expected);
+        }
     }
 
     [Fact]

@@ -21,6 +21,9 @@ public partial class SettingsPageViewModel : ObservableObject
     private const string Winapp3Url  = "https://raw.githubusercontent.com/MoscaDotTo/Winapp2/master/Winapp3/Winapp3.ini";
     private const string WinappxUrl  = "https://raw.githubusercontent.com/builtbybel/FluentCleaner/master/Winappx.ini";
 
+    // All three INI files ship next to the binary; the static properties
+    // are the single source of truth for both the download URLs and
+    // the local existence checks below.
     private static string Winapp2LocalPath  => Path.Combine(AppContext.BaseDirectory, "Winapp2.ini");
     private static string Winapp3LocalPath  => Path.Combine(AppContext.BaseDirectory, "Winapp3.ini");
     private static string WinappxLocalPath  => Path.Combine(AppContext.BaseDirectory, "Winappx.ini");
@@ -629,7 +632,12 @@ public partial class SettingsPageViewModel : ObservableObject
 
         AiTestResult = ResourceService.Get("St_ApiKeyTesting");
         AiTestResultVisibility = Visibility.Visible;
-        AiTestResult = await AiExplainer.TestKeyAsync(key, _currentProvider);
+        // Read the live provider from AppSettings instead of the cached
+        // _currentProvider field — if the user changed the ComboBox
+        // selection and immediately clicked Test, _currentProvider may
+        // still reflect the previous selection (StashAiKey hasn't run
+        // yet in that race window).
+        AiTestResult = await AiExplainer.TestKeyAsync(key, AppSettings.Instance.AiProvider);
     }
 
     public void SetAiProvider(string provider)

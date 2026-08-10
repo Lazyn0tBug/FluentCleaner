@@ -77,30 +77,52 @@ public static class AppxService
         // own escape for single quotes inside a single-quoted string).
         var safeName = entry.PackageName.Replace("'", "''");
         var exitCode = await RunPsAsync(
-            $"Get-AppxPackage -Name '*{safeName}*' | Remove-AppxPackage");
+            $"Get-AppxPackage -Name '*{safeName}*' | Remove-AppxPackage",
+            TimeSpan.FromMinutes(2));
         return exitCode == 0;
     }
 
     // --- PowerShell helpers ------------------------------------------------------
 
-    private static async Task<int> RunPsAsync(string command)
+    // Each PowerShell call gets its own timeout so a hung Get-AppxPackage
+    // (e.g. provider hung in AppX runtime) can't block the UI thread forever.
+    private static async Task<int> RunPsAsync(string command, TimeSpan timeout)
     {
         using var p = new Process { StartInfo = BuildPsi(command) };
         p.Start();
-        await p.WaitForExitAsync();
+        using var cts = new CancellationTokenSource(timeout);
+        try
+        {
+            await p.WaitForExitAsync(cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { }
+            throw new TimeoutException($"PowerShell command timed out after {timeout.TotalSeconds:N0}s: {command}");
+        }
         return p.ExitCode;
     }
 
-    private static async Task<string> RunPsOutputAsync(string command)
+    private static async Task<string> RunPsOutputAsync(string command, TimeSpan timeout)
     {
         var psi = BuildPsi(command);
         psi.RedirectStandardOutput = true;
 
         using var p = new Process { StartInfo = psi };
         p.Start();
-        var output = await p.StandardOutput.ReadToEndAsync();
-        await p.WaitForExitAsync();
-        return output;
+        using var cts = new CancellationTokenSource(timeout);
+        var outputTask = p.StandardOutput.ReadToEndAsync();
+        try
+        {
+            await p.WaitForExitAsync(cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { }
+            throw new TimeoutException($"PowerShell command timed out after {timeout.TotalSeconds:N0}s: {command}");
+        }
+        // After exit, the output stream is closed — ReadToEndAsync completes.
+        return await outputTask;
     }
 
     private static ProcessStartInfo BuildPsi(string command) => new("powershell.exe",

@@ -209,15 +209,22 @@ public class CleaningService
         // (single FileAttributes call) so we don't cache.
         var entries = result.FilesToDelete.Select(p => _stats.GetEntry(p)).ToList();
 
+        // Forward per-file progress through the remover. The remover's
+        // IProgress<DeleteProgress> reports Done/Total/CurrentPath; we
+        // map to the UI-facing string progress the original inline loop
+        // produced ("Prog_Deleted: <path>").
+        var fileProgress = progress is null
+            ? null
+            : new Progress<DeleteProgress>(p =>
+                progress.Report(p.CurrentPath is null
+                    ? ""
+                    : ResourceService.Fmt("Prog_Deleted", p.CurrentPath)));
+
         // File.Delete loop -> IBatchRemover.DeleteAsync.
         // The remover handles locked files, retries, and progress
         // reporting internally; we just project the result back.
         var summary = await _batchRemover.DeleteAsync(
-            entries, DeleteOptions.Default, null, token);
-
-        if (progress is not null)
-            foreach (var _ in Enumerable.Range(0, summary.DeletedCount))
-                progress.Report("");  // tick; remover doesn't expose per-file
+            entries, DeleteOptions.Default, fileProgress, token);
 
         // Registry: still inline (no Round-1 abstraction for it; the
         // registry walk lives in Operations.Scanning which is Round 4).
@@ -230,7 +237,12 @@ public class CleaningService
                 regCount++;
                 progress?.Report(ResourceService.Fmt("Prog_Registry", regItem));
             }
-            catch { }
+            catch (Exception ex)
+            {
+                // Previously swallowed silently; now surfaced via progress
+                // so the UI status bar (and auto.log) can show what failed.
+                progress?.Report($"✗ registry {regItem.KeyPath}: {ex.Message}");
+            }
         }
 
         // REMOVESELF: empty-dir pruning -> IEmptyDirectoryPruner.PruneAsync.
@@ -238,6 +250,15 @@ public class CleaningService
             foreach (var resolved in _expander.ResolvePaths(fk.Path))
                 await _emptyDirPruner.PruneAsync(resolved, token);
 
+        // bytes accounting: pre-Round-3.2 summed new FileInfo(p).Length
+        // for every file before deletion. Post-Round-3.2 returns the
+        // remover's BytesFreed (robocopy summary for RobocopyBatchRemover,
+        // or directory-byte total for Win32DeletePruner). The two
+        // numbers can differ slightly — robocopy counts files it
+        // actually transferred (post-retry), FileInfo.Length pre-counted
+        // every file before any attempt. UI shows this via
+        // CleanerPageViewModel.TotalSize; small drift is acceptable
+        // because the value is informational, not contractual.
         return (summary.DeletedCount + regCount, summary.BytesFreed);
     }
 

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net.Http;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using FluentCleaner.Models;
@@ -48,10 +49,23 @@ public static class AiExplainer
             : $"{provider}: {detail}";
     }
 
+    private static string Sha256Hex(string s)
+    {
+        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(s));
+        return Convert.ToHexString(bytes);
+    }
+
     public static async Task<string> ExplainAsync(CleanerEntry entry)
     {
         var provider = AppSettings.Instance.AiProvider;
-        var cacheKey = $"{provider}\n{AppSettings.Instance.Language}\n{entry.RawText}";
+        // Cache key was "{provider}\n{lang}\n{rawText}" — using full
+        // raw text meant each cache entry was up to a few KB and the
+        // 256-entry cap bounded memory by entry count but not by byte
+        // size. Switch to a SHA-256 prefix so the key is always 64
+        // hex chars regardless of entry size.
+        var lang    = AppSettings.Instance.Language;
+        var rawHash = Sha256Hex(entry.RawText);
+        var cacheKey = $"{provider}|{lang}|{rawHash}";
         if (_cache.TryGetValue(cacheKey, out var cached))
             return cached;
 

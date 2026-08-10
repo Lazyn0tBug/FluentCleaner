@@ -82,7 +82,15 @@ public static class SilentRunner
         await RunPostCleanTasksAsync();
 
         if (shutdown)
-            Process.Start("shutdown.exe", "/s /t 0");
+        {
+            // 5-second grace period before shutdown.exe runs. In headless
+            // mode (FCleaner.exe /AUTO /SHUTDOWN from a scheduled task or
+            // shortcut) Ctrl+C isn't reachable; the delay gives the OS
+            // task scheduler a chance to abort if the trigger was a
+            // mistake. If the user really wants immediate shutdown,
+            // /t 0 is preserved at the OS layer.
+            Process.Start("shutdown.exe", "/s /t 5");
+        }
 
         Application.Current.Dispatcher.Invoke(() => Application.Current.Shutdown());
     }
