@@ -1,5 +1,6 @@
 using FluentCleaner.Models;
 using FluentCleaner.Services;
+using FluentCleaner.Views;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using System.Collections.ObjectModel;
@@ -8,7 +9,7 @@ namespace FluentCleaner.ViewModels;
 
 // Main state holder for the Cleaner page.
 // It keeps the page dumb: XAML binds to plain properties, services do the actual work.
-public partial class CleanerPageViewModel : ObservableObject
+public partial class CleanerPageViewModel : ObservableObject, IPageActions
 {
     // --- Services & fields --------------------------------------------------
     private readonly Winapp2Parser      _parser        = new();
@@ -116,6 +117,27 @@ public partial class CleanerPageViewModel : ObservableObject
     // AddGlobalExclusionCore with the Winapp2 exclude-syntax ("FILE|dir|name"
     // or "PATH|dir"). AppSettings.Instance is still the singleton — the
     // Round 2 JsonSettingsStore will replace it later.
+
+    // Module 8: the [..] flyout's action list (driven by MainWindow's
+    // PageActions_Click). The View still implements IPageActions but
+    // delegates here so the body lives with the rest of the menu logic.
+    public void BuildActions(IList<PageAction> actions)
+    {
+        void Add(string label, IRelayCommand command)
+            => actions.Add(new PageAction(label, () => command.Execute(null)));
+
+        Add(ResourceService.Get("St_MenuSelectAll"),     SelectAllCommand);
+        Add(ResourceService.Get("St_MenuSelectNone"),    SelectNoneCommand);
+        Add(ResourceService.Get("St_MenuSelectDefaults"),SelectDefaultsCommand);
+        actions.Add(new PageAction("---", null!, IsEnabled: false));
+        Add(ResourceService.Get("St_MenuExpandAll"),     ExpandAllCommand);
+        Add(ResourceService.Get("St_MenuCollapseAll"),   CollapseAllCommand);
+        actions.Add(new PageAction("---", null!, IsEnabled: false));
+        Add(ResourceService.Get("St_MenuSortDesc"),      SortResultsDescCommand);
+        Add(ResourceService.Get("St_MenuSortAsc"),       SortResultsAscCommand);
+        actions.Add(new PageAction("---", null!, IsEnabled: false));
+        Add(ResourceService.Get("St_MenuRefresh"),       RefreshCommand);
+    }
     [RelayCommand]
     private void AddFileExclusion(string? path)
     {

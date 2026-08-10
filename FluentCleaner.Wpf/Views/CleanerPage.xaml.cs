@@ -69,26 +69,12 @@ public partial class CleanerPage : UserControl, ISearchablePage, IPageActions
     // ISearchablePage - wire to the VM's SearchText property
     public void OnSearch(string text) => ViewModel.SearchText = text;
 
-    // IPageActions - drives the MainWindow's [...] flyout
-    public void BuildActions(IList<PageAction> actions)
-    {
-        void Add(string label, IRelayCommand command)
-        {
-            actions.Add(new PageAction(label, () => command.Execute(null)));
-        }
-
-        Add(ResourceService.Get("St_MenuSelectAll"),     ViewModel.SelectAllCommand);
-        Add(ResourceService.Get("St_MenuSelectNone"),    ViewModel.SelectNoneCommand);
-        Add(ResourceService.Get("St_MenuSelectDefaults"),ViewModel.SelectDefaultsCommand);
-        actions.Add(new PageAction("---", null!, IsEnabled: false));
-        Add(ResourceService.Get("St_MenuExpandAll"),     ViewModel.ExpandAllCommand);
-        Add(ResourceService.Get("St_MenuCollapseAll"),   ViewModel.CollapseAllCommand);
-        actions.Add(new PageAction("---", null!, IsEnabled: false));
-        Add(ResourceService.Get("St_MenuSortDesc"),      ViewModel.SortResultsDescCommand);
-        Add(ResourceService.Get("St_MenuSortAsc"),       ViewModel.SortResultsAscCommand);
-        actions.Add(new PageAction("---", null!, IsEnabled: false));
-        Add(ResourceService.Get("St_MenuRefresh"),       ViewModel.RefreshCommand);
-    }
+    // Module 8: BuildActions delegates to the VM. The View still
+    // implements IPageActions (so MainWindow's PageActions_Click finds
+    // it), but the actual menu construction now lives next to the rest
+    // of the menu logic in CleanerPageViewModel.
+    public void BuildActions(IList<PageAction> actions) =>
+        ViewModel.BuildActions(actions);
 
     // Click on a results list row -> open the detail view
     private void ResultsList_SelectionChanged(object sender, SelectionChangedEventArgs e)
