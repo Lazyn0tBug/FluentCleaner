@@ -13,6 +13,12 @@ public partial class CleanerPage : UserControl, ISearchablePage, IPageActions
 {
     public CleanerPageViewModel ViewModel { get; } = new();
 
+    // Module 1: process-name lookup moves out of the View. Module 2 will
+    // wrap the MessageBox in IDialogService; for now we still call
+    // MessageBox.Show directly here so the diff stays focused on one
+    // module at a time.
+    private readonly IBrowserDetectionService _browserDetection = new BrowserDetectionService();
+
     private bool _loaded;
 
     public CleanerPage()
@@ -268,27 +274,16 @@ public partial class CleanerPage : UserControl, ISearchablePage, IPageActions
 
     // ----- Confirmation dialogs (WPF has no ContentDialog; use MessageBox) -----
 
-    private static readonly (string Process, string DisplayName, int[] LangSecRefs)[] KnownBrowsers =
-    [
-        ("chrome",  "Google Chrome",    [3029]),
-        ("firefox", "Mozilla Firefox",  [3026]),
-        ("msedge",  "Microsoft Edge",   [3006]),
-        ("opera",   "Opera",            [3027, 3035]),
-        ("brave",   "Brave",            [3034]),
-        ("vivaldi", "Vivaldi",          [3033]),
-    ];
-
     private Task<bool> CheckRunningBrowsersAsync(IEnumerable<CleanerEntryViewModel>? selectedEntries = null)
     {
+    {
         var selectedCodes = (selectedEntries ?? ViewModel.Categories.SelectMany(c => c.Entries).Where(x => x.IsSelected))
-            .Select(x => x.Entry.LangSecRef ?? -1)
-            .ToHashSet();
+            .Select(x => x.Entry.LangSecRef ?? -1);
 
-        var running = KnownBrowsers
-            .Where(b => b.LangSecRefs.Any(selectedCodes.Contains))
-            .Where(b => Process.GetProcessesByName(b.Process).Length > 0)
-            .Select(b => b.DisplayName)
-            .ToList();
+        // Module 1: lookup lives in IBrowserDetectionService now. The
+        // MessageBox is still inline — Module 2 will wrap it in
+        // IDialogService.
+        var running = _browserDetection.GetRunning(selectedCodes);
 
         if (running.Count == 0) return Task.FromResult(true);
 
