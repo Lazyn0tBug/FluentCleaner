@@ -101,6 +101,16 @@ public partial class CleanerPageViewModel : ObservableObject
     // Back button in the detail pane.
     [RelayCommand] private void ClearDetail() => SelectedResultLine = null;
 
+    // Module 7: extracted from CleanerPage's DetailList_MouseDoubleClick.
+    // Highlights the given file in Explorer. Registry keys (HK*) are
+    // skipped — there's no filesystem path to highlight.
+    [RelayCommand]
+    private void OpenInExplorer(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || path.StartsWith("HK", StringComparison.OrdinalIgnoreCase)) return;
+        Process.Start("explorer.exe", $"/select,\"{path}\"");
+    }
+
     // Cleans only the entry currently shown in the detail pane.
     [RelayCommand] private async Task CleanSelected()
     {

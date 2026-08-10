@@ -70,14 +70,13 @@ public partial class CleanerPage : UserControl, ISearchablePage, IPageActions
             ViewModel.SelectedResultLine = line;
     }
 
-    // Double-click on a path row in the detail list - open in Explorer
+    // Module 7: double-click on a detail-list path row now goes through
+    // the VM's OpenInExplorerCommand. The handler just hands the row's
+    // text to the command — no business logic in the View.
     private void DetailList_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (DetailList.SelectedItem is not DetailLine { IsHeader: false } line) return;
-        var path = line.Text;
-        if (string.IsNullOrWhiteSpace(path) || path.StartsWith("HK", StringComparison.OrdinalIgnoreCase)) return;
-
-        Process.Start("explorer.exe", $"/select,\"{path}\"");
+        if (DetailList.SelectedItem is DetailLine { IsHeader: false } line)
+            ViewModel.OpenInExplorerCommand.Execute(line.Text);
     }
 
     // Right-click "Exclude file" - protects just this one file (FILE|dir|name)
