@@ -1,5 +1,6 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:sys="clr-namespace:System;assembly=mscorlib"
                     xmlns:conv="clr-namespace:FluentCleaner.Converters">
 
     <!-- App-wide value converters. Reference from XAML as {StaticResource BoolToVisibility} -->
@@ -21,6 +22,26 @@
                                           RelativeSource={RelativeSource AncestorType=Grid}}"
                           Value="True">
                 <Setter Property="Opacity" Value="1" />
+            </DataTrigger>
+        </Style.Triggers>
+    </Style>
+
+    <!-- PageActionMenuItemStyle: renders a PageAction as a MenuItem.
+         Module 5 — replaces the BuildMenu helper that previously built
+         MenuItems in code-behind. A PageAction with an empty Label is
+         treated as a separator. -->
+    <Style x:Key="PageActionMenuItemStyle" TargetType="MenuItem">
+        <Setter Property="Header" Value="{Binding Label}" />
+        <Setter Property="IsEnabled" Value="{Binding IsEnabled}" />
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding Label}" Value="">
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="MenuItem">
+                            <Separator />
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
             </DataTrigger>
         </Style.Triggers>
     </Style>

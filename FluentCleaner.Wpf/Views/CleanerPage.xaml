@@ -75,7 +75,15 @@
                                                 Margin="8,0,0,0"
                                                 Style="{StaticResource RevealOnHover}"
                                                 Click="CatActions_Click"
-                                                Tag="{Binding}" />
+                                                Tag="{Binding}">
+                                            <!-- Module 5: dropdown menu driven by the VM's
+                                                 Actions collection (see CleanerCategoryViewModel).
+                                                 CatActions_Click in code-behind just opens the menu. -->
+                                            <Button.ContextMenu>
+                                                <ContextMenu ItemsSource="{Binding Actions}"
+                                                              ItemContainerStyle="{StaticResource PageActionMenuItemStyle}" />
+                                            </Button.ContextMenu>
+                                        </Button>
                                     </Grid>
                                 </Expander.Header>
 
@@ -122,7 +130,14 @@
                                                         Margin="0,0,4,0"
                                                         Style="{StaticResource RevealOnHover}"
                                                         Click="EntryActions_Click"
-                                                        Tag="{Binding}" />
+                                                        Tag="{Binding}">
+                                                    <!-- Module 5: entry dropdown menu driven by
+                                                         the VM's Actions collection. -->
+                                                    <Button.ContextMenu>
+                                                        <ContextMenu ItemsSource="{Binding Actions}"
+                                                                      ItemContainerStyle="{StaticResource PageActionMenuItemStyle}" />
+                                                    </Button.ContextMenu>
+                                                </Button>
                                             </Grid>
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>

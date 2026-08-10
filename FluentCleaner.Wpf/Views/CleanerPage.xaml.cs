@@ -36,6 +36,33 @@ public partial class CleanerPage : UserControl, ISearchablePage, IPageActions
             var paths = AppSettings.Instance.ResolveDatabasePaths().ToList();
             if (paths.Count == 0) paths.Add(Path.Combine(AppContext.BaseDirectory, "Winapp2.ini"));
             await ViewModel.LoadWinapp2Async(paths);
+
+            // Module 5: subscribe to each category/entry's events so the
+            // dropdown menu items raise them and we dispatch to the page
+            // VM's AnalyzeCategoryAsync / CleanCategoryAsync / etc.
+            foreach (var cat in ViewModel.Categories)
+            {
+                cat.AnalyzeCategoryRequested += vm => _ = ViewModel.AnalyzeCategoryAsync(vm);
+                cat.CleanCategoryRequested    += async vm =>
+                {
+                    var selected = vm.Entries.Where(e => e.IsSelected).ToList();
+                    if (!await CheckRunningBrowsersAsync(selected)) return;
+                    if (!await ConfirmWarningsAsync(ViewModel.GetWarningsForCategory(vm))) return;
+                    await ViewModel.CleanCategoryAsync(vm);
+                };
+                foreach (var entry in cat.Entries)
+                {
+                    entry.AnalyzeEntryRequested += vm => _ = ViewModel.AnalyzeSingleEntryAsync(vm);
+                    entry.CleanEntryRequested    += async vm =>
+                    {
+                        if (!await CheckRunningBrowsersAsync([vm])) return;
+                        if (!await ConfirmWarningsAsync(ViewModel.GetWarningsForEntry(vm))) return;
+                        await ViewModel.CleanSingleEntryAsync(vm);
+                    };
+                    entry.ExplainEntryRequested += vm => ExplainEntry(vm);
+                    entry.ShowSourceRequested   += vm => ShowEntrySource(vm);
+                }
+            }
         };
     }
 
@@ -83,28 +110,16 @@ public partial class CleanerPage : UserControl, ISearchablePage, IPageActions
     // (Module 3: AddFileExclusionCommand / AddFolderExclusionCommand).
     // The ContextMenu in CleanerPage.xaml now binds Command directly.
 
-    // Per-entry actions. Tag={Binding} on the menu Button passes the VM directly.
-    private async void EntryAnalyze_Click(object sender, RoutedEventArgs e)
+    // Module 5: per-entry and per-category click handlers are gone. The
+    // dropdown menu is driven by the VM's Actions collection (XAML
+    // ContextMenu ItemsSource={Binding Actions}); clicking a MenuItem
+    // runs its PageAction.OnClick lambda, which either invokes a local
+    // [RelayCommand] (SelectAll, etc.) or raises an event that the
+    // Loaded handler subscribes to (AnalyzeCategoryRequested -> page
+    // VM's AnalyzeCategoryAsync, etc.).
+
+    private void ExplainEntry(CleanerEntryViewModel vm)
     {
-        if (sender is Button { Tag: CleanerEntryViewModel vm })
-            await ViewModel.AnalyzeSingleEntryAsync(vm);
-    }
-
-    private async void EntryClean_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button { Tag: CleanerEntryViewModel vm }) return;
-
-        if (!await CheckRunningBrowsersAsync([vm])) return;
-        if (!await ConfirmWarningsAsync(ViewModel.GetWarningsForEntry(vm))) return;
-
-        await ViewModel.CleanSingleEntryAsync(vm);
-    }
-
-    // AI explanation dialog - show immediately, then stream the answer in
-    private async void EntryExplain_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button { Tag: CleanerEntryViewModel vm }) return;
-
         var textBlock = new TextBlock
         {
             Text = ResourceService.Get("DlgExplainThinking"),
@@ -129,10 +144,15 @@ public partial class CleanerPage : UserControl, ISearchablePage, IPageActions
 
         // Show immediately (ShowDialog blocks until the user closes the
         // window in WPF), then fill the answer in. We use the Task-based
-        // overload via Dispatcher so the dialog stays responsive while the
-        // AI streams the response.
+        // overload via Dispatcher so the dialog stays responsive while
+        // the AI streams the response.
         var showTask = System.Threading.Tasks.Task.Run(() =>
             System.Windows.Application.Current.Dispatcher.Invoke(() => dialog.ShowDialog()));
+        _ = ShowExplainAsync(vm, textBlock, showTask);
+    }
+
+    private async Task ShowExplainAsync(CleanerEntryViewModel vm, TextBlock textBlock, System.Threading.Tasks.Task showTask)
+    {
         try
         {
             textBlock.Text = await AiExplainer.ExplainAsync(vm.Entry);
@@ -141,10 +161,8 @@ public partial class CleanerPage : UserControl, ISearchablePage, IPageActions
         await showTask;
     }
 
-    // Show source - open in Rule Lab
-    private void EntrySource_Click(object sender, RoutedEventArgs e)
+    private void ShowEntrySource(CleanerEntryViewModel vm)
     {
-        if (sender is not Button { Tag: CleanerEntryViewModel vm }) return;
         var lab = new RuleLabWindow(vm.Entry.Name, vm.Entry.RawText)
         {
             Owner = Window.GetWindow(this),
@@ -152,68 +170,24 @@ public partial class CleanerPage : UserControl, ISearchablePage, IPageActions
         lab.ShowDialog();
     }
 
-    // Category-level actions
-    private async void CatAnalyze_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Tag: CleanerCategoryViewModel vm })
-            await ViewModel.AnalyzeCategoryAsync(vm);
-    }
-
-    private async void CatClean_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button { Tag: CleanerCategoryViewModel vm }) return;
-
-        var selected = vm.Entries.Where(x => x.IsSelected).ToList();
-        if (!await CheckRunningBrowsersAsync(selected)) return;
-        if (!await ConfirmWarningsAsync(ViewModel.GetWarningsForCategory(vm))) return;
-
-        await ViewModel.CleanCategoryAsync(vm);
-    }
-
     // Hover effect moved to XAML DataTrigger (see the RevealOnHover
     // Style in CleanerPage.xaml). MouseEnter/Leave code-behind is gone.
 
-    // Pop the [...] menu - same UX as WinUI's MenuFlyout, built in code so
-    // each card gets its own MenuItem with the right Tag (the VM).
+    // Module 5: dropdown-menu click handlers. The ContextMenu is built
+    // declaratively from the VM's Actions collection via PageActionMenuItemStyle;
+    // the only thing these handlers do is open the menu.
     private void CatActions_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: CleanerCategoryViewModel cat } btn) return;
-        var menu = BuildMenu(
-            (ResourceService.Get("MenuSelectAll"),      new RelayCommand(() => cat.SelectAllCommand.Execute(null))),
-            (ResourceService.Get("MenuSelectNone"),     new RelayCommand(() => cat.SelectNoneCommand.Execute(null))),
-            (ResourceService.Get("MenuSelectDefaults"), new RelayCommand(() => cat.SelectDefaultsCommand.Execute(null))),
-            ("", null!), // separator
-            (ResourceService.Get("MenuAnalyzeCategory"),new RelayCommand(() => CatAnalyze_Click(sender, e!))),
-            (ResourceService.Get("MenuCleanCategory"),  new RelayCommand(() => CatClean_Click(sender, e!))));
-        btn.ContextMenu = menu;
-        menu.IsOpen = true;
+        if (sender is not Button btn || btn.ContextMenu is null) return;
+        btn.ContextMenu.PlacementTarget = btn;
+        btn.ContextMenu.IsOpen = true;
     }
 
     private void EntryActions_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: CleanerEntryViewModel entry } btn) return;
-        var menu = BuildMenu(
-            (ResourceService.Get("MenuAnalyzeEntry"), new RelayCommand(() => EntryAnalyze_Click(sender, e!))),
-            (ResourceService.Get("MenuCleanEntry"),   new RelayCommand(() => EntryClean_Click(sender, e!))),
-            (ResourceService.Get("MenuExplainEntry"), new RelayCommand(() => EntryExplain_Click(sender, e!))),
-            (ResourceService.Get("MenuShowSource"),   new RelayCommand(() => EntrySource_Click(sender, e!))));
-        btn.ContextMenu = menu;
-        menu.IsOpen = true;
-    }
-
-    // Build a context menu from (label, RelayCommand) tuples. A null command
-    // inserts a separator.
-    private static ContextMenu BuildMenu(params (string Label, RelayCommand Command)[] items)
-    {
-        var menu = new ContextMenu();
-        foreach (var (label, cmd) in items)
-        {
-            if (cmd is null) { menu.Items.Add(new Separator()); continue; }
-            var item = new MenuItem { Header = label };
-            item.Click += (_, _) => cmd.Execute(null);
-            menu.Items.Add(item);
-        }
-        return menu;
+        if (sender is not Button btn || btn.ContextMenu is null) return;
+        btn.ContextMenu.PlacementTarget = btn;
+        btn.ContextMenu.IsOpen = true;
     }
 
     // Run Cleaner button - uses Click (not Command) because of the warning flows.
