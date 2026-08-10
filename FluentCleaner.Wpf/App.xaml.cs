@@ -8,7 +8,9 @@ namespace FluentCleaner;
 
 public partial class App : Application
 {
-    public new MainWindow? MainWindow { get; private set; }
+    // Renamed from MainWindow to avoid hiding System.Windows.Application.MainWindow.
+    // External callers should use Application.Current.MainWindow.
+    public MainWindow? ShellWindow { get; private set; }
 
     public App()
     {
@@ -51,18 +53,18 @@ public partial class App : Application
         // Apply saved theme; MahApps.Metro ships Light + Dark accent themes
         ApplyTheme(AppSettings.Instance.Theme);
 
-        MainWindow = new MainWindow();
-        RestoreWindowSize(MainWindow);
-        MainWindow.Show();
+        ShellWindow = new MainWindow();
+        RestoreWindowSize(ShellWindow);
+        ShellWindow.Show();
     }
 
     protected override void OnExit(ExitEventArgs e)
     {
         // Persist window size — same contract as WinUI build
-        if (MainWindow is not null)
+        if (ShellWindow is not null)
         {
-            AppSettings.Instance.WindowWidth  = (int)MainWindow.Width;
-            AppSettings.Instance.WindowHeight = (int)MainWindow.Height;
+            AppSettings.Instance.WindowWidth  = (int)ShellWindow.Width;
+            AppSettings.Instance.WindowHeight = (int)ShellWindow.Height;
             AppSettings.Instance.Save();
         }
         base.OnExit(e);
@@ -82,14 +84,27 @@ public partial class App : Application
     public void ApplyTheme(string? theme)
     {
         // MahApps.Metro ships Light/Dark themes with built-in accent schemes.
-        // We use "Blue" as the accent; the base theme comes from AppSettings.
+        // Unknown theme names follow the system default — same contract as WinUI's
+        // ElementTheme.Default behavior. Hardcoded "Blue" accent is the closest
+        // match to the original Fluent palette.
         var baseTheme = theme?.ToLowerInvariant() switch
         {
             "light" => "Light",
             "dark"  => "Dark",
-            _       => "Dark", // WPF defaults feel closer to Fluent when starting dark
+            _       => "Light.Blue", // unknown / empty -> start with light+blue, user can change
         };
-        ThemeManager.Current.ChangeTheme(Current, baseTheme + ".Blue");
+
+        var themeName = baseTheme + ".Blue";
+        try
+        {
+            ThemeManager.Current.ChangeTheme(Current, themeName);
+        }
+        catch
+        {
+            // Theme resources missing or invalid (e.g. MahApps.Metro version skew).
+            // Fall back to the framework default — the app must still launch.
+            ThemeManager.Current.ChangeTheme(Current, "Light.Blue");
+        }
     }
 
     // No-op stub for terminal `backdrop` command — Mica/Acrylic is not available

@@ -43,6 +43,10 @@ public partial class MainWindow : MetroWindow
     {
         bool searchable = PageHost.Content is ISearchablePage;
         SearchBox.IsEnabled = searchable;
+        // P3 fix: explain *why* the box is disabled so users don't think it's broken
+        SearchBox.ToolTip = searchable
+            ? null
+            : ResourceService.Get("St_SearchNotAvailable");
     }
 
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
@@ -56,13 +60,35 @@ public partial class MainWindow : MetroWindow
         PageActionsList.Items.Clear();
 
         if (PageHost.Content is IPageActions provider)
-            provider.BuildActions(PageActionsList);
-        else
-            PageActionsList.Items.Add(new ListBoxItem
+        {
+            var actions = new List<PageAction>();
+            provider.BuildActions(actions);
+            foreach (var action in actions)
             {
-                Content = ResourceService.Get("St_NoActions"),
-                IsEnabled = false
+                // Use Button (not ListBoxItem): ListBoxItem has no Click event,
+                // and Button gives keyboard activation + accessibility for free.
+                var btn = new Button
+                {
+                    Content = action.Label,
+                    IsEnabled = action.IsEnabled,
+                    HorizontalContentAlignment = HorizontalAlignment.Left,
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    Margin = new Thickness(0, 2, 0, 2)
+                };
+                if (action.OnClick is not null)
+                    btn.Click += (_, _) => action.OnClick();
+                PageActionsList.Items.Add(btn);
+            }
+        }
+        else
+        {
+            PageActionsList.Items.Add(new TextBlock
+            {
+                Text = ResourceService.Get("St_NoActions"),
+                Opacity = 0.5,
+                Margin = new Thickness(4)
             });
+        }
 
         PageActionsFlyout.IsOpen = true;
     }

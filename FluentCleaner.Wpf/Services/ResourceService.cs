@@ -1,4 +1,6 @@
+using System.Collections.Immutable;
 using System.IO;
+using System.Threading;
 using System.Xml.Linq;
 
 namespace FluentCleaner.Services;
@@ -7,9 +9,14 @@ namespace FluentCleaner.Services;
 // Strings/{lang}/Resources.resw next to the exe, but parses them with
 // System.Xml.Linq instead of the WinAppSDK PRI loader (which doesn't exist
 // for WPF). New language: drop Strings/{lang}/Resources.resw and rebuild.
+//
+// Thread-safety: tables are read by the UI thread AND by VM async paths.
+// We never mutate a table — SetLanguage replaces the field with a brand-new
+// ImmutableDictionary and publishes it via Volatile.Write, so every reader
+// either sees the old table or the new one, never a half-updated one.
 public static class ResourceService
 {
-    private static Dictionary<string, string>? _table;
+    private static ImmutableDictionary<string, string>? _table;
     private static string _currentLang = "";
 
     // Scans Strings\{lang}\ folders next to the exe for installed languages
@@ -35,33 +42,59 @@ public static class ResourceService
 
         try
         {
-            System.Threading.Thread.CurrentThread.CurrentUICulture =
+            Thread.CurrentThread.CurrentUICulture =
                 new System.Globalization.CultureInfo(resolved);
         }
-        catch { /* keep the existing culture if the tag is unknown */ }
+        catch
+        {
+            // Invalid culture tag — keep the existing culture and table.
+            return;
+        }
 
-        _currentLang = resolved;
-        _table = LoadTable(resolved);
+        var newTable = LoadTable(resolved);
+        if (newTable is null) return;   // no .resw found for this language; leave existing table
+
+        Volatile.Write(ref _table, newTable);
+        Volatile.Write(ref _currentLang, resolved);
     }
 
     // Returns the key itself as fallback when a string is missing
     public static string Get(string key)
     {
-        if (_table is null) _table = LoadTable(_currentLang);
-        if (_table is not null && _table.TryGetValue(key, out var val))
+        var table = Volatile.Read(ref _table);
+        if (table is not null && table.TryGetValue(key, out var val))
             return val.Replace("\\n", "\n");
         return key;
+    }
+
+    // Returns true when a translation exists for this key (vs returning the
+    // raw key as a fallback). Used by Fmt() to decide whether to apply
+    // string.Format — without this, a missing translation whose key happens
+    // to equal a real string would skip formatting silently.
+    private static bool TryGet(string key, out string template)
+    {
+        var table = Volatile.Read(ref _table);
+        if (table is not null && table.TryGetValue(key, out var v))
+        {
+            template = v;
+            return true;
+        }
+        template = key;
+        return false;
     }
 
     // Format-string lookup; used for interpolated status messages.
     // e.g. ResourceService.Fmt("St_ScanComplete", files, reg, size)
     public static string Fmt(string key, params object[] args)
     {
-        var template = Get(key);
-        return template == key && !template.Contains('{') ? key : string.Format(template, args);
+        if (!TryGet(key, out var template))
+            return key;
+        // No placeholders → return the translated string verbatim
+        if (!template.Contains('{')) return template;
+        return string.Format(template, args);
     }
 
-    private static Dictionary<string, string>? LoadTable(string lang)
+    private static ImmutableDictionary<string, string>? LoadTable(string lang)
     {
         // Try the requested language, then its neutral parent, then en-US, then nothing.
         var candidates = new List<string> { lang };
@@ -76,15 +109,15 @@ public static class ResourceService
             try
             {
                 var doc = XDocument.Load(path);
-                var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var builder = ImmutableDictionary.CreateBuilder<string, string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var data in doc.Descendants("data"))
                 {
                     var name = data.Attribute("name")?.Value;
                     var val  = data.Element("value")?.Value;
                     if (name is not null && val is not null)
-                        dict[name] = val;
+                        builder[name] = val;
                 }
-                return dict;
+                return builder.ToImmutable();
             }
             catch { /* keep trying the next candidate */ }
         }

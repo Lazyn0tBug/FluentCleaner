@@ -1,6 +1,7 @@
-// Global using directives for the WPF project. ImplicitUsings already pulls in
-// most BCL namespaces, but System.IO and System.Windows are needed everywhere
-// in this app and the WPF SDK doesn't auto-include them. Adding them here keeps
-// every .cs file free of repetitive using lines.
+// Global using directives for the WPF project.
+// The WPF SDK does NOT include these in its default implicit using list
+// (unlike the base Microsoft.NET.Sdk), so every .cs file would otherwise
+// need explicit `using` lines for BCL namespaces that show up everywhere
+// in this app.
 global using System.IO;
 global using System.Windows;
