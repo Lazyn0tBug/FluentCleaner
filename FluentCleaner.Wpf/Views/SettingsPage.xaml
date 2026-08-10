@@ -371,6 +371,77 @@
             </StackPanel>
 
             <!-- ===================================================== -->
+            <!-- History                                               -->
+            <!-- ===================================================== -->
+            <StackPanel Margin="0,8,0,0">
+                <TextBlock Style="{StaticResource SectionTitle}" Text="{loc:Loc SectionHistory}" />
+                <TextBlock Style="{StaticResource SectionDescription}" Text="{loc:Loc LblHistoryDesc}" />
+
+                <!-- Expander is native in WPF — same API as WinUI -->
+                <Expander HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                    <Expander.Header>
+                        <Grid Margin="4,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                <TextBlock Text="{loc:Loc LblCleanHistory}" FontSize="13" />
+                                <TextBlock Text="{Binding HistorySummary}"
+                                           FontSize="12"
+                                           Foreground="{DynamicResource MahApps.Brushes.Gray}" />
+                            </StackPanel>
+                            <CheckBox Grid.Column="1"
+                                      IsChecked="{Binding CleanHistoryEnabled}"
+                                      VerticalAlignment="Center" />
+                        </Grid>
+                    </Expander.Header>
+
+                    <!-- History table: ItemsControl + DataTemplate, same
+                         pattern the CleanerPage Categories list will use -->
+                    <StackPanel>
+                        <ItemsControl ItemsSource="{Binding HistoryRows}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Padding="4,8">
+                                        <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="130" />
+                                            <ColumnDefinition Width="70" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="70" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="{Binding Date}"
+                                                   FontSize="12"
+                                                   VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource MahApps.Brushes.Gray}" />
+                                        <TextBlock Grid.Column="1" Text="{Binding Amount}"
+                                                   FontSize="12" FontWeight="SemiBold"
+                                                   VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource MahApps.Brushes.Accent}" />
+                                        <TextBlock Grid.Column="2" Text="{Binding Bar}"
+                                                   FontFamily="Consolas" FontSize="11"
+                                                   VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource MahApps.Brushes.Gray3}" />
+                                        <TextBlock Grid.Column="3" Text="{Binding Items}"
+                                                   FontSize="11"
+                                                   HorizontalAlignment="Right"
+                                                   VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource MahApps.Brushes.Gray3}" />
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
+                        <Button Content="{loc:Loc BtnClearHistory}"
+                                Command="{Binding ClearHistoryCommand}"
+                                Margin="0,12,0,4" />
+                    </StackPanel>
+                </Expander>
+            </StackPanel>
+
+            <!-- ===================================================== -->
             <!-- Scheduled cleaning  [Phase 4b]                        -->
             <!-- ===================================================== -->
             <StackPanel Margin="0,16,0,0">
