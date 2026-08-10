@@ -1,8 +1,463 @@
 <UserControl x:Class="FluentCleaner.Views.SettingsPage"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <Grid>
-        <TextBlock Text="Settings page (TODO Phase 4)"
-                   HorizontalAlignment="Center" VerticalAlignment="Center" />
-    </Grid>
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:mah="clr-namespace:MahApps.Metro.Controls;assembly=MahApps.Metro"
+             xmlns:loc="clr-namespace:FluentCleaner.MarkupExtensions"
+             xmlns:vm="clr-namespace:FluentCleaner.ViewModels"
+             d:DataContext="{d:DesignInstance Type=vm:SettingsPageViewModel}"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             mc:Ignorable="d">
+
+    <!--
+        WPF port of the WinUI SettingsPage. Key substitutions:
+          x:Bind       -> Binding (WPF reflects on INPC at runtime)
+          ToggleSwitch -> CheckBox (no native WPF toggle; visual is similar enough)
+          InfoBar      -> Border with severity colors (no native equivalent;
+                          deferred; the donation/update banners will come back in
+                          Phase 4b once a MahApps.Metro info-bar style lands)
+          FontIcon     -> TextBlock with Segoe MDL2 Assets glyph (WinUI codepoints
+                          are identical; MahApps.Metro themes cover the colors)
+          ProgressRing -> ProgressBar IsIndeterminate=True
+          DropDownButton-> Button with attached ContextMenu (no flyout API yet)
+          HyperlinkButton -> Button styled as link
+          Style="{StaticResource AccentButtonStyle}"
+                       -> Style="{StaticResource MahApps.Styles.Button.Square.Accent}"
+          ThemeResource -> DynamicResource (closest WPF equivalent)
+        Sections still marked TODO are deferred: History items, Scheduler logic,
+        AI provider test wiring.
+    -->
+
+    <UserControl.Resources>
+        <!-- Card chrome reused across every section -->
+        <Style x:Key="SettingsCardBorder" TargetType="Border">
+            <Setter Property="Background"          Value="{DynamicResource MahApps.Brushes.Gray10}" />
+            <Setter Property="BorderBrush"         Value="{DynamicResource MahApps.Brushes.Gray.SemiTransparent}" />
+            <Setter Property="BorderThickness"     Value="1" />
+            <Setter Property="CornerRadius"        Value="6" />
+            <Setter Property="Padding"             Value="18,14" />
+            <Setter Property="Margin"              Value="0,0,0,8" />
+        </Style>
+        <Style x:Key="SectionTitle" TargetType="TextBlock">
+            <Setter Property="FontSize"   Value="14" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Margin"     Value="0,12,0,4" />
+            <Setter Property="Foreground" Value="{DynamicResource MahApps.Brushes.ThemeForeground}" />
+        </Style>
+        <Style x:Key="SectionDescription" TargetType="TextBlock">
+            <Setter Property="FontSize"   Value="12" />
+            <Setter Property="Foreground" Value="{DynamicResource MahApps.Brushes.Gray}" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+    </UserControl.Resources>
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="32,26,32,32" HorizontalAlignment="Stretch">
+
+            <TextBlock Style="{StaticResource SectionTitle}"
+                       FontSize="20"
+                       Text="{loc:Loc SettingsTitle}" />
+
+            <!-- ===================================================== -->
+            <!-- Appearance                                            -->
+            <!-- ===================================================== -->
+            <StackPanel Margin="0,16,0,0">
+                <TextBlock Style="{StaticResource SectionTitle}" Text="{loc:Loc SectionAppearance}" />
+
+                <Border Style="{StaticResource SettingsCardBorder}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                            <TextBlock FontWeight="SemiBold" Text="{loc:Loc LblTheme}" />
+                            <TextBlock Style="{StaticResource SectionDescription}" Text="{loc:Loc LblThemeDesc}" />
+                        </StackPanel>
+                        <ComboBox Grid.Column="1"
+                                  MinWidth="140"
+                                  VerticalAlignment="Center"
+                                  SelectedIndex="{Binding ThemeIndex}">
+                            <ComboBoxItem Content="{loc:Loc ThemeSystem}" />
+                            <ComboBoxItem Content="{loc:Loc ThemeLight}" />
+                            <ComboBoxItem Content="{loc:Loc ThemeDark}" />
+                        </ComboBox>
+                    </Grid>
+                </Border>
+
+                <Border Style="{StaticResource SettingsCardBorder}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                            <TextBlock FontWeight="SemiBold" Text="{loc:Loc LblLanguage}" />
+                            <TextBlock Style="{StaticResource SectionDescription}" Text="{loc:Loc LblLanguageDesc}" />
+                        </StackPanel>
+                        <ComboBox Grid.Column="1"
+                                  MinWidth="160"
+                                  VerticalAlignment="Center"
+                                  ItemsSource="{Binding Languages}"
+                                  SelectedItem="{Binding SelectedLanguage}"
+                                  DisplayMemberPath="Name" />
+                    </Grid>
+                </Border>
+            </StackPanel>
+
+            <!-- ===================================================== -->
+            <!-- Database                                              -->
+            <!-- ===================================================== -->
+            <StackPanel Margin="0,8,0,0">
+                <TextBlock Style="{StaticResource SectionTitle}" Text="{loc:Loc SectionDatabase}" />
+                <TextBlock Style="{StaticResource SectionDescription}" Text="{loc:Loc LblDatabaseDesc}" />
+
+                <!-- Busy indicator: replaces WinUI ProgressRing -->
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
+                            Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibility}}">
+                    <mah:ProgressRing Width="14" Height="14" IsActive="{Binding IsBusy}" />
+                    <TextBlock Text="{loc:Loc St_Downloading}"
+                               FontSize="11"
+                               Margin="6,0,0,0"
+                               VerticalAlignment="Center"
+                               Foreground="{DynamicResource MahApps.Brushes.Gray}" />
+                </StackPanel>
+
+                <Border Style="{StaticResource SettingsCardBorder}" Padding="0">
+                    <StackPanel>
+
+                        <!-- Winapp2 row -->
+                        <Grid MinHeight="72" Margin="18,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" FontFamily="Segoe MDL2 Assets"
+                                       Text="&#xEA99;"
+                                       FontSize="18"
+                                       VerticalAlignment="Center"
+                                       Foreground="{DynamicResource MahApps.Brushes.Accent}"
+                                       Margin="0,0,14,0" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,14,0">
+                                <TextBlock FontWeight="SemiBold" Text="{loc:Loc LblWinapp2}" />
+                                <TextBlock Text="{Binding Winapp2Info}"
+                                           FontSize="11"
+                                           Foreground="{DynamicResource MahApps.Brushes.Gray}" />
+                            </StackPanel>
+                            <Button Grid.Column="2"
+                                    Content="{loc:Loc BtnUpdateWinapp2}"
+                                    Command="{Binding DownloadLatestCommand}"
+                                    Visibility="{Binding EnableWinapp2, Converter={StaticResource BoolToVisibility}}"
+                                    Margin="0,0,14,0" />
+                            <CheckBox Grid.Column="3"
+                                      IsChecked="{Binding EnableWinapp2}"
+                                      VerticalAlignment="Center"
+                                      Margin="0,0,-8,0" />
+                        </Grid>
+
+                        <Rectangle Height="1"
+                                   Fill="{DynamicResource MahApps.Brushes.Gray.SemiTransparent}" />
+
+                        <!-- Winapp3 row -->
+                        <Grid MinHeight="72" Margin="18,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" FontFamily="Segoe MDL2 Assets"
+                                       Text="&#xE7BA;"
+                                       FontSize="18"
+                                       VerticalAlignment="Center"
+                                       Foreground="OrangeRed"
+                                       Margin="0,0,14,0" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,14,0">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock FontWeight="SemiBold" Text="{loc:Loc LblWinapp3}" />
+                                    <Border Background="OrangeRed" CornerRadius="3"
+                                            Padding="4,1" Margin="6,0,0,0" VerticalAlignment="Center">
+                                        <TextBlock Text="{loc:Loc LblWinapp3Tag}"
+                                                   FontSize="10" Foreground="White" />
+                                    </Border>
+                                </StackPanel>
+                                <TextBlock FontSize="11"
+                                           Foreground="{DynamicResource MahApps.Brushes.Gray}">
+                                    <Run Text="{Binding Winapp3Info}" />
+                                    <Run Text=" — more aggressive entries, use at your own risk." />
+                                </TextBlock>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2" Orientation="Horizontal"
+                                        Margin="0,0,14,0" VerticalAlignment="Center">
+                                <Button Content="{loc:Loc BtnDownloadWinapp3}"
+                                        Command="{Binding DownloadWinapp3Command}"
+                                        Visibility="{Binding Winapp3NotAvailable, Converter={StaticResource BoolToVisibility}}" />
+                                <Button Content="{loc:Loc BtnUpdateWinapp3}"
+                                        Command="{Binding DownloadWinapp3Command}"
+                                        Visibility="{Binding Winapp3Available, Converter={StaticResource BoolToVisibility}}" />
+                            </StackPanel>
+                            <CheckBox Grid.Column="3"
+                                      IsChecked="{Binding EnableWinapp3}"
+                                      VerticalAlignment="Center"
+                                      Margin="0,0,-8,0" />
+                        </Grid>
+
+                        <Rectangle Height="1"
+                                   Fill="{DynamicResource MahApps.Brushes.Gray.SemiTransparent}" />
+
+                        <!-- Winappx row -->
+                        <Grid MinHeight="72" Margin="18,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" FontFamily="Segoe MDL2 Assets"
+                                       Text="&#xE977;"
+                                       FontSize="18"
+                                       VerticalAlignment="Center"
+                                       Foreground="{DynamicResource MahApps.Brushes.SystemAccent}"
+                                       Margin="0,0,14,0" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,14,0">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock FontWeight="SemiBold" Text="{loc:Loc LblWinappx}" />
+                                    <Border Background="{DynamicResource MahApps.Brushes.SystemAccent}"
+                                            CornerRadius="3" Padding="4,1" Margin="6,0,0,0" VerticalAlignment="Center">
+                                        <TextBlock Text="{loc:Loc LblWinappxTag}" FontSize="10" Foreground="White" />
+                                    </Border>
+                                </StackPanel>
+                                <TextBlock FontSize="11"
+                                           Foreground="{DynamicResource MahApps.Brushes.Gray}">
+                                    <Run Text="{Binding WinappxInfo}" />
+                                    <Run Text=" — AppX / bloatware entries for the terminal debloater." />
+                                </TextBlock>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2" Orientation="Horizontal"
+                                        Margin="0,0,14,0" VerticalAlignment="Center">
+                                <Button Content="{loc:Loc BtnDownloadWinappx}"
+                                        Command="{Binding DownloadWinappxCommand}"
+                                        Visibility="{Binding WinappxNotAvailable, Converter={StaticResource BoolToVisibility}}" />
+                                <Button Content="{loc:Loc BtnUpdateWinappx}"
+                                        Command="{Binding DownloadWinappxCommand}"
+                                        Visibility="{Binding WinappxAvailable, Converter={StaticResource BoolToVisibility}}" />
+                            </StackPanel>
+                            <CheckBox Grid.Column="3"
+                                      IsChecked="{Binding EnableWinappx}"
+                                      VerticalAlignment="Center"
+                                      Margin="0,0,-8,0" />
+                        </Grid>
+
+                        <Rectangle Height="1"
+                                   Fill="{DynamicResource MahApps.Brushes.Gray.SemiTransparent}"
+                                   Visibility="{Binding StatusText, Converter={StaticResource NullToVisibility}}" />
+
+                        <TextBlock Text="{Binding StatusText}"
+                                   FontSize="11" Margin="18,8"
+                                   TextWrapping="Wrap"
+                                   Foreground="{DynamicResource MahApps.Brushes.Accent}"
+                                   Visibility="{Binding StatusText, Converter={StaticResource NullToVisibility}}" />
+
+                        <Rectangle Height="1"
+                                   Fill="{DynamicResource MahApps.Brushes.Gray.SemiTransparent}" />
+
+                        <!-- Custom Winapp2 path row -->
+                        <Grid MinHeight="72" Margin="18,8,18,12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" FontFamily="Segoe MDL2 Assets"
+                                       Text="&#xE8B7;"
+                                       FontSize="18"
+                                       VerticalAlignment="Center"
+                                       Foreground="{DynamicResource MahApps.Brushes.Gray}"
+                                       Margin="0,0,14,0" />
+                            <Grid Grid.Column="1" VerticalAlignment="Center" Margin="0,0,14,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBox Grid.Column="0"
+                                         Text="{Binding CustomPath, UpdateSourceTrigger=PropertyChanged}"
+                                         FontSize="12"
+                                         MinWidth="280" />
+                                <Button Grid.Column="1"
+                                        Content="{loc:Loc BtnBrowse}"
+                                        Margin="8,0,0,0"
+                                        Click="BrowseButton_Click" />
+                            </Grid>
+                            <StackPanel Grid.Column="2" Orientation="Horizontal"
+                                        VerticalAlignment="Center">
+                                <Button Content="{loc:Loc BtnApplyPath}"
+                                        Command="{Binding ApplyCustomPathCommand}"
+                                        Style="{StaticResource MahApps.Styles.Button.Square.Accent}"
+                                        Margin="0,0,8,0" />
+                                <Button Command="{Binding RemoveCustomPathCommand}"
+                                        Visibility="{Binding IsCustomSource, Converter={StaticResource BoolToVisibility}}"
+                                        ToolTip="{loc:Loc BtnRemovePath}"
+                                        FontFamily="Segoe MDL2 Assets"
+                                        Content="&#xE711;"
+                                        FontSize="12" />
+                            </StackPanel>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+
+            <!-- ===================================================== -->
+            <!-- Post-clean tasks                                      -->
+            <!-- ===================================================== -->
+            <StackPanel Margin="0,8,0,0">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0">
+                        <TextBlock Style="{StaticResource SectionTitle}" Text="{loc:Loc SectionPostClean}" />
+                        <TextBlock Style="{StaticResource SectionDescription}" Text="{loc:Loc LblPostCleanDesc}" />
+                    </StackPanel>
+                    <CheckBox Grid.Column="1"
+                              IsChecked="{Binding PostCleanEnabled}"
+                              VerticalAlignment="Center"
+                              Margin="12,0,-8,0" />
+                </Grid>
+                <Border Style="{StaticResource SettingsCardBorder}" Padding="0">
+                    <TextBox Text="{Binding PostCleanCommands, UpdateSourceTrigger=PropertyChanged}"
+                             AcceptsReturn="True"
+                             FontFamily="Consolas"
+                             FontSize="12"
+                             MinHeight="116"
+                             IsEnabled="{Binding PostCleanEnabled}"
+                             TextWrapping="NoWrap"
+                             BorderThickness="0"
+                             Padding="12" />
+                </Border>
+            </StackPanel>
+
+            <!-- ===================================================== -->
+            <!-- Global exclusions                                     -->
+            <!-- ===================================================== -->
+            <StackPanel Margin="0,8,0,0">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0">
+                        <TextBlock Style="{StaticResource SectionTitle}" Text="{loc:Loc SectionExclusions}" />
+                        <TextBlock Style="{StaticResource SectionDescription}" Text="{loc:Loc LblExclusionsDesc}" />
+                    </StackPanel>
+                    <CheckBox Grid.Column="1"
+                              IsChecked="{Binding GlobalExclusionsEnabled}"
+                              VerticalAlignment="Center"
+                              Margin="12,0,-8,0" />
+                </Grid>
+                <Border Style="{StaticResource SettingsCardBorder}" Padding="0">
+                    <TextBox Text="{Binding GlobalExclusionsText, UpdateSourceTrigger=PropertyChanged}"
+                             AcceptsReturn="True"
+                             FontFamily="Consolas"
+                             FontSize="12"
+                             MinHeight="116"
+                             IsEnabled="{Binding GlobalExclusionsEnabled}"
+                             TextWrapping="NoWrap"
+                             BorderThickness="0"
+                             Padding="12" />
+                </Border>
+            </StackPanel>
+
+            <!-- ===================================================== -->
+            <!-- Scheduled cleaning  [Phase 4b]                        -->
+            <!-- ===================================================== -->
+            <StackPanel Margin="0,16,0,0">
+                <TextBlock Style="{StaticResource SectionTitle}" Text="{loc:Loc SectionScheduler}" />
+                <TextBlock Style="{StaticResource SectionDescription}" Text="{loc:Loc LblSchedulerDesc}" />
+                <Border Style="{StaticResource SettingsCardBorder}">
+                    <TextBlock Text="Scheduler UI deferred to Phase 4b — the underlying
+                                    TaskSchedulerService.CreateOrUpdate / Delete APIs already
+                                    work; only the controls (frequency dropdown, time picker,
+                                    apply button) need to be wired."
+                            TextWrapping="Wrap"
+                            FontSize="12"
+                            Foreground="{DynamicResource MahApps.Brushes.Gray}" />
+                </Border>
+            </StackPanel>
+
+            <!-- ===================================================== -->
+            <!-- AI explanations  [Phase 4b]                            -->
+            <!-- ===================================================== -->
+            <StackPanel Margin="0,8,0,0">
+                <TextBlock Style="{StaticResource SectionTitle}" Text="{loc:Loc SectionAI}" />
+                <TextBlock Style="{StaticResource SectionDescription}" Text="{loc:Loc LblAIDesc}" />
+                <Border Style="{StaticResource SettingsCardBorder}">
+                    <TextBlock Text="AI provider dropdown + key vault UI deferred to Phase 4b.
+                                    AiExplainer.TestKeyAsync already works, just needs the
+                                    WPF equivalents of PasswordBox + provider switch."
+                            TextWrapping="Wrap"
+                            FontSize="12"
+                            Foreground="{DynamicResource MahApps.Brushes.Gray}" />
+                </Border>
+            </StackPanel>
+
+            <!-- ===================================================== -->
+            <!-- Backup / Portable                                     -->
+            <!-- ===================================================== -->
+            <StackPanel Margin="0,8,0,0">
+                <TextBlock Style="{StaticResource SectionTitle}" Text="{loc:Loc SectionBackup}" />
+                <Border Style="{StaticResource SettingsCardBorder}">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource SectionDescription}" Text="{loc:Loc LblBackupDesc}" />
+                        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                            <Button Content="{loc:Loc BtnExport}" MinWidth="90" Margin="0,0,8,0"
+                                    Click="ExportSettings_Click" />
+                            <Button Content="{loc:Loc BtnImport}" MinWidth="90"
+                                    Click="ImportSettings_Click" />
+                        </StackPanel>
+                        <TextBlock Text="{loc:Loc LblPortableActive}"
+                                   FontSize="11"
+                                   Margin="0,8,0,0"
+                                   Foreground="{DynamicResource MahApps.Brushes.SystemAccent}"
+                                   Visibility="{Binding IsPortable, Converter={StaticResource BoolToVisibility}}" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+
+            <!-- ===================================================== -->
+            <!-- About                                                 -->
+            <!-- ===================================================== -->
+            <StackPanel Margin="0,8,0,0">
+                <TextBlock Style="{StaticResource SectionTitle}" Text="{loc:Loc SectionAbout}" />
+                <Border Style="{StaticResource SettingsCardBorder}">
+                    <StackPanel>
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="FluentCleaner" FontWeight="SemiBold" />
+                            <TextBlock Text="{Binding AppVersion}"
+                                       Margin="10,0,0,0"
+                                       FontSize="12"
+                                       Foreground="{DynamicResource MahApps.Brushes.Gray}" />
+                        </StackPanel>
+                        <TextBlock Text="{loc:Loc LblCopyright}"
+                                   FontSize="11"
+                                   Margin="0,4,0,0"
+                                   Foreground="{DynamicResource MahApps.Brushes.Gray}" />
+                        <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                            <Button Content="{loc:Loc BtnGitHub}" Margin="0,0,8,0"
+                                    Click="Link_GitHub" Style="{StaticResource MahApps.Styles.Button.Flat}" />
+                            <Button Content="{loc:Loc BtnReportIssue}" Margin="0,0,8,0"
+                                    Click="Link_Issues" Style="{StaticResource MahApps.Styles.Button.Flat}" />
+                            <Button Content="{loc:Loc BtnIconCredit}" Margin="0,0,8,0"
+                                    Click="Link_IconCredit" Style="{StaticResource MahApps.Styles.Button.Flat}" />
+                            <Button Content="{loc:Loc BtnFAQ}"
+                                    Click="Link_Faq" Style="{StaticResource MahApps.Styles.Button.Flat}" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+
+        </StackPanel>
+    </ScrollViewer>
 </UserControl>
