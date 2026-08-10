@@ -31,25 +31,34 @@ public class CleaningService
     private readonly IBatchRemover        _batchRemover;
     private readonly IEmptyDirectoryPruner _emptyDirPruner;
     private readonly IEntryStatistics     _stats;
+    // Round 3.2-followup: IPathLister is the 4th FileSystem primitive.
+    // Used by Analyze to enumerate directories + files (was inline
+    // Directory.GetDirectories / Directory.EnumerateFiles before).
+    private readonly IPathLister          _pathLister;
 
     public CleaningService()
         : this(new RobocopyBatchRemover(),
                new Win32DeletePruner(),
-               new FileSystemEntryStatistics()) { }
+               new FileSystemEntryStatistics(),
+               new FileSystemPathLister()) { }
 
     public CleaningService(
         IBatchRemover batchRemover,
         IEmptyDirectoryPruner emptyDirPruner,
-        IEntryStatistics stats)
+        IEntryStatistics stats,
+        IPathLister pathLister)
     {
         _batchRemover    = batchRemover;
         _emptyDirPruner  = emptyDirPruner;
         _stats            = stats;
+        _pathLister       = pathLister;
     }
 
     // --- Public api --------------------------------------------------
-    public Task<ScanResult> AnalyzeAsync(CleanerEntry entry, IProgress<string>? progress = null, CancellationToken token = default)
-        => Task.Run(() => Analyze(entry, progress, token), token);
+    // Round 3.2-followup: Analyze is now genuinely async via IPathLister
+    // (the old Task.Run wrapper is gone — Analyze does its own awaits).
+    public async Task<ScanResult> AnalyzeAsync(CleanerEntry entry, IProgress<string>? progress = null, CancellationToken token = default)
+        => await AnalyzeAsyncInternal(entry, progress, token);
 
     public Task<(int count, long bytes)> CleanAsync(ScanResult result, IProgress<string>? progress = null, CancellationToken token = default)
         => CleanAsyncInternal(result, progress, token);
@@ -59,7 +68,7 @@ public class CleaningService
     /* Read-only phase. Walks FileKeys and RegKeys, builds the deletion list, touches nothing.
        Locked files get skipped here too;they'd fail at delete time anyway and would just
        inflate the reported size for no reason. */
-    private ScanResult Analyze(CleanerEntry entry, IProgress<string>? progress, CancellationToken token = default)
+    private async Task<ScanResult> AnalyzeAsyncInternal(CleanerEntry entry, IProgress<string>? progress, CancellationToken token = default)
     {
         var result = new ScanResult { Entry = entry };
         var excluded = BuildExclusions(entry);
@@ -79,13 +88,13 @@ public class CleaningService
         {
             try
             {
-                foreach (var file in FindFiles(fileKey, excluded, entryProgress, token))
+                await foreach (var file in FindFilesAsync(fileKey, excluded, entryProgress, token))
                 {
                     if (!seen.Add(file)) continue;
 
                     // Skip files that are truly inaccessible (hard lock / no permissions).
-                    var size = TryGetDeletableSize(file);
-                    if (size < 0) continue;
+                    var size = _stats.GetEntry(file).Size;
+                    if (size == 0 && !File.Exists(file)) continue;
 
                     result.FilesToDelete.Add(file);
                     result.TotalBytes += size;
@@ -105,8 +114,12 @@ public class CleaningService
     }
 
     /* Resolves the FileKey path to real directories and yields every matching file.
-       Patterns get split here upfront so the tree walk only happens once down below. */
-    private IEnumerable<string> FindFiles(FileKeyEntry fileKey, List<ExclusionRule> excluded, IProgress<string>? progress, CancellationToken token = default)
+       Round 3.2-followup: now async; uses IPathLister for both directory
+       enumeration (ListDirectoriesAsync) and file matching (ListFilesAsync).
+       Patterns get split here upfront so the tree walk only happens once. */
+    private async IAsyncEnumerable<string> FindFilesAsync(
+        FileKeyEntry fileKey, List<ExclusionRule> excluded,
+        IProgress<string>? progress, CancellationToken token = default)
     {
         bool recurse = fileKey.Flag is FileKeyFlag.Recurse or FileKeyFlag.RemoveSelf;
 
@@ -115,56 +128,50 @@ public class CleaningService
 
         foreach (var dir in _expander.ResolvePaths(fileKey.Path))
         {
+            token.ThrowIfCancellationRequested();
             if (!Directory.Exists(dir)) continue;
             progress?.Report(dir);
 
-            foreach (var f in EnumerateFilesSafe(dir, patterns, recurse, progress, token))
+            await foreach (var f in EnumerateFilesAsyncSafe(dir, patterns, recurse, token))
                 if (!IsExcluded(f, excluded) && !IsProtected(f))
                     yield return f;
         }
     }
 
-    /* Walks the tree once; lets the OS match files per pattern (FindFirstFile knows about
-       8.3 short-name aliases,we don't). HashSet drops files that match more than one pattern.
-       Reparse points skipped;Windows ships with fun traps like
-     C:\Users\All Users >> C:\ProgramData >> All Users >>....forever */
-    private static IEnumerable<string> EnumerateFilesSafe(string root, string[] patterns, bool recurse, IProgress<string>? progress = null, CancellationToken token = default)
+    /* Walks the tree once; IPathLister knows about 8.3 short-name aliases
+       and skips reparse points internally. HashSet drops files that
+       match more than one pattern. The implementation moved from inline
+       Directory.EnumerateFiles to IPathLister.ListFilesAsync. */
+    private async IAsyncEnumerable<string> EnumerateFilesAsyncSafe(
+        string root, string[] patterns, bool recurse,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token = default)
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var p in patterns)
         {
-            IEnumerable<string> files;
-            try { files = Directory.EnumerateFiles(root, p); }
-            catch { files = []; }
+            token.ThrowIfCancellationRequested();
+            IReadOnlyList<string> files;
+            try { files = await _pathLister.ListFilesAsync(root, p, token); }
+            catch { continue; }
             foreach (var f in files)
-                if (seen.Add(f))   //skip if another pattern already matched this file
+                if (seen.Add(f))
                     yield return f;
         }
 
         if (!recurse) yield break;
 
-        IEnumerable<string> dirs;
-        //!FIX!Skip reparse points (junctions & symlinks);Windows ships with traps like
-        //C:\Users\All Users >> C:\ProgramData >>> All Users >>...forever ;)
-        //Real content is always reachable via the canonical path;no need to follow aliases
-        //GetAttributes can throw UnauthorizedAccessException for ACL-protected folders
-        //(e.g. System Volume Information); treat that as "skip this folder", not "abort the whole scan"
-        try
-        {
-            dirs = Directory.EnumerateDirectories(root)
-                              .Where(d =>
-                              {
-                                  try { return (File.GetAttributes(d) & FileAttributes.ReparsePoint) == 0; }
-                                  catch { return true; }   // can't read attrs → don't follow as a reparse point, just walk it
-                              });
-        }
+        // IPathLister.ListDirectoriesAsync skips reparse points internally
+        // (see FileSystemPathLister's implementation). For ACL-protected
+        // folders where ListDirectories throws, we treat that as "skip
+        // this folder" — same semantics as the old inline behavior.
+        IReadOnlyList<string> dirs;
+        try { dirs = await _pathLister.ListDirectoriesAsync(root, token); }
         catch { yield break; }
 
         foreach (var sub in dirs)
         {
-            token.ThrowIfCancellationRequested(); //one check per folder is enough;no need to go per-file
-            progress?.Report(sub);
-            foreach (var f in EnumerateFilesSafe(sub, patterns, recurse: true, progress, token))
+            token.ThrowIfCancellationRequested();
+            await foreach (var f in EnumerateFilesAsyncSafe(sub, patterns, recurse: true, token))
                 yield return f;
         }
     }

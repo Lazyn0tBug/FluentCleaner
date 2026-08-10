@@ -61,7 +61,7 @@ public static class AppxService
     // All package Names (not FullName) currently installed for the current user.
     public static async Task<List<string>> GetInstalledNamesAsync()
     {
-        var output = await RunPsOutputAsync("(Get-AppxPackage).Name");
+        var output = await RunPsOutputAsync("(Get-AppxPackage).Name", TimeSpan.FromMinutes(2));
         return [.. output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
     }
 
