@@ -85,9 +85,18 @@ public partial class CustomPageViewModel : ObservableObject, IPageActions
             // action for INI entries so the menu order matches the WinUI
             // version (Edit / Test / Delete for INI; Edit / Delete for PS1).
             if (!vm.IsScript)
+            {
+                var captured = vm;
                 vm.Actions.Insert(1, new PageAction(
                     ResourceService.Get("MenuTestEntry"),
-                    () => vm.ActionsRequested?.Invoke(vm, CustomEntryVmActions.Test)));
+                    () =>
+                    {
+                        // Events can't use `?.Invoke` in C#; use a local
+                        // capture + explicit null-check.
+                        var handler = captured.ActionsRequested;
+                        handler?.Invoke(captured, CustomEntryVmActions.Test);
+                    }));
+            }
         }
         _allEntries.Clear();
         foreach (var vm in loaded) _allEntries.Add(vm);

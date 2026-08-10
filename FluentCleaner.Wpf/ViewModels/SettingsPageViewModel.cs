@@ -528,11 +528,11 @@ public partial class SettingsPageViewModel : ObservableObject
                 result = await Task.Run(TaskSchedulerService.Delete);
             else
             {
-                var frequency = SchedulerFrequency switch
+                var frequency = SchedulerFrequency switch  // VM property: int 0/1/2
                 {
-                    1 => SchedulerFrequency.Weekly,
-                    2 => SchedulerFrequency.Logon,
-                    _ => SchedulerFrequency.Daily,
+                    1 => FluentCleaner.Services.SchedulerFrequency.Weekly,
+                    2 => FluentCleaner.Services.SchedulerFrequency.Logon,
+                    _ => FluentCleaner.Services.SchedulerFrequency.Daily,
                 };
                 result = await Task.Run(() => TaskSchedulerService.CreateOrUpdate(
                     frequency, new TimeSpan(SchedulerHour, SchedulerMinute, 0), SchedulerShutdownAfter));
@@ -569,6 +569,14 @@ public partial class SettingsPageViewModel : ObservableObject
     [ObservableProperty] private string _selectedAiProvider = "Groq";
     [ObservableProperty] private string _aiTestResult = "";
     [ObservableProperty] private Visibility _aiTestResultVisibility = Visibility.Collapsed;
+
+    // Per-provider in-memory stash. The View calls StashApiKey(password)
+    // before Save/Test so we know which slot to write into. AppSettings
+    // is the persistence; these are just the live working set.
+    private string _groqKey     = "";
+    private string _openAiKey   = "";
+    private string _anthropicKey = "";
+    private string _currentProvider = "Groq";
 
     // Called by the View's Loaded after wiring up the three key fields.
     public void LoadAiSettings()
