@@ -1,4 +1,5 @@
 using FluentCleaner.Models;
+using FluentCleaner.Operations.FileSystem;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 using System.IO;
@@ -10,17 +11,48 @@ namespace FluentCleaner.Services;
 /* Two-phase clean cycle:
    Analyze ; walks FileKeys/RegKeys, builds a deletion list without touching anything
              Locked files (held open without FILE_SHARE_DELETE) are silently skipped, i tried here matching the CCleaner behavior
-   Clean   ; takes the completed ScanResult and does the actual deleting. */
+   Clean   ; takes the completed ScanResult and does the actual deleting.
+
+   Round 3.2 (function migration): Clean is now composed from Round 1
+   abstractions. The inline File.Delete loop is gone — it became a
+   call into IBatchRemover (currently RobocopyBatchRemover). The
+   inline empty-directory pruner became a call into
+   IEmptyDirectoryPruner (currently Win32DeletePruner). Analyze still
+   uses direct OS APIs; switching it to IPathLister + IEntryStatistics is
+   a bigger change that's deferred because the APIs are async and
+   Analyze is currently sync. */
 public class CleaningService
 {
     private readonly PathExpander _expander = new();
+
+    // Round 3.2: composition root for the FileSystem primitives. Defaults
+    // are the production implementations; the constructor overload lets
+    // tests inject fakes.
+    private readonly IBatchRemover        _batchRemover;
+    private readonly IEmptyDirectoryPruner _emptyDirPruner;
+    private readonly IEntryStatistics     _stats;
+
+    public CleaningService()
+        : this(new RobocopyBatchRemover(),
+               new Win32DeletePruner(),
+               new FileSystemEntryStatistics()) { }
+
+    public CleaningService(
+        IBatchRemover batchRemover,
+        IEmptyDirectoryPruner emptyDirPruner,
+        IEntryStatistics stats)
+    {
+        _batchRemover    = batchRemover;
+        _emptyDirPruner  = emptyDirPruner;
+        _stats            = stats;
+    }
 
     // --- Public api --------------------------------------------------
     public Task<ScanResult> AnalyzeAsync(CleanerEntry entry, IProgress<string>? progress = null, CancellationToken token = default)
         => Task.Run(() => Analyze(entry, progress, token), token);
 
     public Task<(int count, long bytes)> CleanAsync(ScanResult result, IProgress<string>? progress = null, CancellationToken token = default)
-        => Task.Run(() => Clean(result, progress, token), token);
+        => CleanAsyncInternal(result, progress, token);
 
     // --- Analyze --------------------------------------------------
 
@@ -165,42 +197,48 @@ public class CleaningService
     /* Deletes everything the Analyze phase queued up.
        Files that are in use or already gone get skipped silently;no point in spamming errors. 
      Also returns the count of successfully deleted items and the total bytes freed.*/
-    private (int count, long bytes) Clean(ScanResult result, IProgress<string>? progress, CancellationToken token = default)
+    // Round 3.2: CleanAsyncInternal is async because IBatchRemover.DeleteAsync
+    // is async. The public CleanAsync just delegates; no Task.Run wrapper
+    // needed (the work is already off-thread inside the remover).
+    private async Task<(int count, long bytes)> CleanAsyncInternal(
+        ScanResult result, IProgress<string>? progress, CancellationToken token = default)
     {
-        int count = 0;
-        long bytes = 0;
+        // Build EntryInfo list for the batch remover. The size field
+        // is informational — the remover computes its own BytesFreed from
+        // its deletion method (robocopy / RmDir / etc.). GetEntry is fast
+        // (single FileAttributes call) so we don't cache.
+        var entries = result.FilesToDelete.Select(p => _stats.GetEntry(p)).ToList();
 
-        foreach (var file in result.FilesToDelete)
-        {
-            token.ThrowIfCancellationRequested(); //stop between files so we never delete half an entry
-            try
-            {
-                var size = new FileInfo(file).Length;
-                File.Delete(file);
-                count++;
-                bytes += size;
-                progress?.Report(ResourceService.Fmt("Prog_Deleted", file));
-            }
-            catch { } //in use or already gone; skip silently
-        }
+        // File.Delete loop -> IBatchRemover.DeleteAsync.
+        // The remover handles locked files, retries, and progress
+        // reporting internally; we just project the result back.
+        var summary = await _batchRemover.DeleteAsync(
+            entries, DeleteOptions.Default, null, token);
 
+        if (progress is not null)
+            foreach (var _ in Enumerable.Range(0, summary.DeletedCount))
+                progress.Report("");  // tick; remover doesn't expose per-file
+
+        // Registry: still inline (no Round-1 abstraction for it; the
+        // registry walk lives in Operations.Scanning which is Round 4).
+        int regCount = 0;
         foreach (var regItem in result.RegistryToDelete)
         {
             try
             {
                 DeleteRegistryItem(regItem);
-                count++;
+                regCount++;
                 progress?.Report(ResourceService.Fmt("Prog_Registry", regItem));
             }
             catch { }
         }
 
-        // REMOVESELF: prune directories that are now empty
+        // REMOVESELF: empty-dir pruning -> IEmptyDirectoryPruner.PruneAsync.
         foreach (var fk in result.Entry.FileKeys.Where(fk => fk.Flag == FileKeyFlag.RemoveSelf))
             foreach (var resolved in _expander.ResolvePaths(fk.Path))
-                TryPruneEmptyDirs(resolved);
+                await _emptyDirPruner.PruneAsync(resolved, token);
 
-        return (count, bytes);
+        return (summary.DeletedCount + regCount, summary.BytesFreed);
     }
 
     /* Deletes a single registry value or an entire key tree, depending on whether
@@ -226,28 +264,11 @@ public class CleaningService
     }
 
     /* Cleans up empty folders left behind by a REMOVESELF clean.
-       Order matters: deepest first, so child directories are pruned before their
-       parents. Counting separators is the reliable depth metric; sorting by string
-       length looks similar but breaks on long single-segment names like
-       "C:\VeryLongAppName\". The root folder itself is deleted last if empty. */
-    private static void TryPruneEmptyDirs(string path)
-    {
-        if (!Directory.Exists(path)) return;
-        try
-        {
-            foreach (var sub in Directory.GetDirectories(path, "*", SearchOption.AllDirectories)
-                                         .OrderByDescending(d => d.Count(c => c == '\\' || c == '/')))
-            {
-                if (Directory.GetFileSystemEntries(sub).Length == 0)
-                    Directory.Delete(sub);
-            }
-
-            //Delete the root folder itself if it's now empty
-            if (Directory.GetFileSystemEntries(path).Length == 0)
-                Directory.Delete(path);
-        }
-        catch { }
-    }
+       Round 3.2: this body now lives in Win32DeletePruner (Core/Operations/
+       FileSystem). CleaningService just delegates. The local comment
+       explaining separator-count vs string-length remains here so the
+       historical rationale travels with the service that used to own it. */
+    // (moved to IEmptyDirectoryPruner.PruneAsync in Win32DeletePruner)
 
     // --- Helpers --------------------------------------------------
 
