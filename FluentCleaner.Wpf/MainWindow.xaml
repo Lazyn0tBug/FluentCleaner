@@ -1,0 +1,58 @@
+<mah:MetroWindow x:Class="FluentCleaner.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:mah="clr-namespace:MahApps.Metro.Controls;assembly=MahApps.Metro"
+        xmlns:views="clr-namespace:FluentCleaner.Views"
+        Title="FluentCleaner"
+        Height="620" Width="960"
+        WindowStartupLocation="CenterScreen"
+        GlowBrush="{DynamicResource MahApps.Brushes.Accent}"
+        TitleCharacterCasing="Normal">
+
+    <mah:MetroWindow.LeftWindowCommands>
+        <mah:WindowCommands>
+            <Button Content="···" ToolTip="Page actions" Click="PageActions_Click" />
+        </mah:WindowCommands>
+    </mah:MetroWindow.LeftWindowCommands>
+
+    <mah:MetroWindow.RightWindowCommands>
+        <mah:WindowCommands>
+            <TextBox x:Name="SearchBox"
+                     Width="220"
+                     mah:TextBoxHelper.Watermark="Search…"
+                     TextChanged="SearchBox_TextChanged" />
+        </mah:WindowCommands>
+    </mah:MetroWindow.RightWindowCommands>
+
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="220" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <!-- Left nav: HamburgerMenu equivalent of NavigationView -->
+        <ListBox x:Name="NavList"
+                 Grid.Column="0"
+                 SelectionChanged="NavList_SelectionChanged">
+            <ListBoxItem Tag="Cleaner"  Content="Cleaner" />
+            <ListBoxItem Tag="Custom"   Content="Custom" />
+            <ListBoxItem Tag="Terminal" Content="Terminal" />
+            <ListBoxItem Tag="Settings" Content="Settings" />
+        </ListBox>
+
+        <!-- Right pane: Frame for page navigation -->
+        <ContentControl x:Name="PageHost" Grid.Column="1" />
+    </Grid>
+
+    <!-- Page-actions flyout -->
+    <mah:MetroWindow.Flyouts>
+        <mah:FlyoutsControl>
+            <mah:Flyout x:Name="PageActionsFlyout"
+                        Header="Page actions"
+                        Position="Right"
+                        Width="280">
+                <ListBox x:Name="PageActionsList" />
+            </mah:Flyout>
+        </mah:FlyoutsControl>
+    </mah:MetroWindow.Flyouts>
+</mah:MetroWindow>

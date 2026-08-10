@@ -1,17 +1,13 @@
 <Solution>
   <Configurations>
-    <Platform Name="ARM64" />
-    <Platform Name="x64" />
     <Platform Name="x86" />
+    <Platform Name="x64" />
   </Configurations>
-  <Project Path="FluentCleaner/FluentCleaner.csproj">
-    <Platform Solution="*|ARM64" Project="ARM64" />
-    <Platform Solution="*|x64" Project="x64" />
+  <Project Path="FluentCleaner.Wpf/FluentCleaner.Wpf.csproj">
     <Platform Solution="*|x86" Project="x86" />
+    <Platform Solution="*|x64" Project="x64" />
     <Deploy />
   </Project>
   <Project Path="FluentCleaner.Core/FluentCleaner.Core.csproj" />
   <Project Path="FluentCleaner.Classic/FluentCleaner.Classic.csproj" />
 </Solution>
-
-
