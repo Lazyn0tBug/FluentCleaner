@@ -1,0 +1,68 @@
+<Window x:Class="FluentCleaner.Views.RuleLabWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:mah="clr-namespace:MahApps.Metro.Controls;assembly=MahApps.Metro"
+        xmlns:loc="clr-namespace:FluentCleaner.MarkupExtensions"
+        Title="Rule Lab"
+        Width="860" Height="580"
+        WindowStartupLocation="CenterOwner"
+        ShowInTaskbar="True">
+
+    <!--
+        WPF port of the WinUI RuleLabWindow. Substitutions:
+          TitleBar (WinUI custom)  -> simple TextBlock in the header row
+          MicaBackdrop             -> dropped (per WPF migration decision;
+                                     WindowBackground is the MahApps theme color)
+          ProgressRing             -> ProgressBar IsIndeterminate=True
+          AppWindow.Move / Resize  -> WindowStartupLocation=CenterOwner +
+                                     Width/Height in the root element
+    -->
+    <Grid Margin="20,8,20,20">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- header: Dry Run + spinner + summary -->
+        <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,12">
+            <Button x:Name="DryRunButton" Click="DryRun_Click" />
+            <mah:ProgressRing x:Name="Ring" Width="18" Height="18" Margin="10,0,0,0" IsActive="False" />
+            <TextBlock x:Name="Summary" FontSize="12" VerticalAlignment="Center"
+                       Margin="10,0,0,0"
+                       Foreground="{DynamicResource MahApps.Brushes.Gray}" />
+        </StackPanel>
+
+        <!-- left: editable rules / right: dry-run log -->
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <TextBox x:Name="SourceBox" Grid.Column="0"
+                     AcceptsReturn="True" TextWrapping="Wrap"
+                     FontFamily="Consolas" FontSize="12"
+                     SpellCheck.IsEnabled="False"
+                     VerticalScrollBarVisibility="Auto"
+                     Margin="0,0,6,0" />
+            <TextBox x:Name="ResultsBox" Grid.Column="1"
+                     IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap"
+                     FontFamily="Consolas" FontSize="11"
+                     VerticalScrollBarVisibility="Auto"
+                     HorizontalScrollBarVisibility="Auto"
+                     Margin="6,0,0,0" />
+        </Grid>
+
+        <!-- bottom action bar -->
+        <StackPanel Grid.Row="2" Orientation="Horizontal"
+                    HorizontalAlignment="Right" Margin="0,12,0,0">
+            <Button x:Name="CopyButton"   Margin="0,0,8,0" Click="Copy_Click" />
+            <Button x:Name="ReportButton" Margin="0,0,8,0" Click="Report_Click" />
+            <Button x:Name="CloseButton"             Click="Close_Click" />
+        </StackPanel>
+    </Grid>
+</Window>

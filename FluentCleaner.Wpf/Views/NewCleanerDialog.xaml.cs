@@ -83,13 +83,11 @@ public partial class NewCleanerDialog : Window
     private void TestBtn_Click(object sender, RoutedEventArgs e)
     {
         if (IsScript) return;
-        // TODO Phase 4b: wire to the WPF RuleLabWindow equivalent once it lands.
-        // For now, mirror the content into a MessageBox so the user can at
-        // least eyeball it.
-        var name = EntryName.Length > 0 ? EntryName : "Draft";
-        var content = EntryContent.Length > 2000 ? EntryContent[..2000] + "…" : EntryContent;
-        MessageBox.Show(content, $"Rule Lab preview — {name}",
-            MessageBoxButton.OK, MessageBoxImage.Information);
+        var dlg = new RuleLabWindow(EntryName.Length > 0 ? EntryName : "Draft", contentBox.Text)
+        {
+            Owner = this
+        };
+        dlg.ShowDialog();
     }
 
     private void TemplateBtn_Click(object sender, RoutedEventArgs e) =>

@@ -222,17 +222,14 @@ public partial class CustomPage : UserControl, IPageActions, ISearchablePage
 
     private async void TestInLabAsync(CustomEntryVm vm)
     {
-        // TODO Phase 4b: open RuleLabWindow with the ini content.
-        // Currently the RuleLabWindow is itself a WinUI Window; a WPF
-        // equivalent is queued for the next pass.
         try
         {
             var content = await File.ReadAllTextAsync(vm.FilePath);
-            System.Windows.MessageBox.Show(
-                content.Length > 2000 ? content[..2000] + "…" : content,
-                vm.Name,
-                MessageBoxButton.OK,
-                MessageBoxImage.Information);
+            var dlg = new RuleLabWindow(vm.Name, content)
+            {
+                Owner = Window.GetWindow(this)
+            };
+            dlg.ShowDialog();   // non-blocking: user can keep working on the cards
         }
         catch (Exception ex)
         {
