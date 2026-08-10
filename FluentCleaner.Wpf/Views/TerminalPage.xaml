@@ -1,8 +1,98 @@
 <UserControl x:Class="FluentCleaner.Views.TerminalPage"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <Grid>
-        <TextBlock Text="Terminal page (TODO Phase 4)"
-                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:mah="clr-namespace:MahApps.Metro.Controls;assembly=MahApps.Metro"
+             xmlns:loc="clr-namespace:FluentCleaner.MarkupExtensions"
+             mc:Ignorable="d"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">
+
+    <!--
+        Terminal page. WPF doesn't have WinUI's AutoSuggestBox, so the input
+        row is a TextBox with a Popup + ListBox that mirrors the same UX:
+        typing pulls suggestions from CliViewModel.GetSuggestions, Enter
+        executes the (chosen suggestion or raw) command.
+
+        The AutoSuggestBox QueryIcon="Send" is replaced by a Button with a
+        ➤ glyph; same key-submit behavior.
+    -->
+    <Grid Margin="12">
+        <Border CornerRadius="6"
+                Background="{DynamicResource MahApps.Brushes.ThemeBackground}"
+                BorderBrush="{DynamicResource MahApps.Brushes.Gray.SemiTransparent}"
+                BorderThickness="1">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <!-- output scroll -->
+                <ScrollViewer x:Name="OutputScroller"
+                              Grid.Row="0"
+                              Padding="16"
+                              VerticalScrollBarVisibility="Auto">
+                    <ItemsControl ItemsSource="{Binding Output}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <TextBlock Text="{Binding}"
+                                           FontFamily="Cascadia Code, Consolas"
+                                           FontSize="12"
+                                           TextWrapping="Wrap"
+                                           Margin="0,1" />
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+
+                <!-- input row: TextBox + send button + suggestion Popup -->
+                <Grid Grid.Row="1" Margin="8,0,8,8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <TextBox x:Name="InputBox"
+                             Grid.Column="0"
+                             FontFamily="Cascadia Code, Consolas"
+                             FontSize="12"
+                             IsEnabled="{Binding IsNotBusy}"
+                             KeyDown="Input_KeyDown"
+                             TextChanged="Input_TextChanged"
+                             mah:TextBoxHelper.Watermark="..." />
+                    <!-- Watermark is a MahApps attached property; bind via
+                         an inline helper for the localized value once
+                         LocalizationAttachedProperty lands in Phase 4b.
+                         For now we hardcode the placeholder. -->
+
+                    <Button Grid.Column="1"
+                            Content="&#xE724;"
+                            FontFamily="Segoe MDL2 Assets"
+                            Margin="6,0,0,0"
+                            Padding="10,4"
+                            Click="Send_Click" />
+
+                    <!-- suggestion popup anchored to the TextBox -->
+                    <Popup x:Name="SuggestionsPopup"
+                           PlacementTarget="{Binding ElementName=InputBox}"
+                           Placement="Bottom"
+                           StaysOpen="False"
+                           IsOpen="False"
+                           AllowsTransparency="True">
+                        <Border Background="{DynamicResource MahApps.Brushes.ThemeBackground}"
+                                BorderBrush="{DynamicResource MahApps.Brushes.Gray}"
+                                BorderThickness="1"
+                                CornerRadius="4"
+                                MaxHeight="200">
+                            <ListBox x:Name="SuggestionsList"
+                                     Background="Transparent"
+                                     BorderThickness="0"
+                                     MouseDoubleClick="Suggestion_DoubleClick"
+                                     KeyDown="Suggestion_KeyDown" />
+                        </Border>
+                    </Popup>
+                </Grid>
+            </Grid>
+        </Border>
     </Grid>
 </UserControl>
