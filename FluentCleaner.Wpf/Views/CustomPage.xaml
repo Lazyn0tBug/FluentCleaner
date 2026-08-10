@@ -1,8 +1,144 @@
 <UserControl x:Class="FluentCleaner.Views.CustomPage"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:loc="clr-namespace:FluentCleaner.MarkupExtensions"
+             xmlns:vm="clr-namespace:FluentCleaner.ViewModels"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             mc:Ignorable="d">
+
+    <!--
+        Custom Cleaners page. WPF substitutes:
+          ListView + ItemsWrapGrid    -> ItemsControl + WrapPanel
+          Button.Flyout + MenuFlyout  -> Button + ContextMenu
+          ContentDialog (delete confirm) -> MessageBox
+          ToggleSwitch (per card)     -> CheckBox
+          ContentDialog (NewCleanerDialog) -> NewCleanerDialog.Show() returning bool
+
+        Card visual style: same SettingsCardBorder concept, sized for cards
+        (220x160 to mirror the WinUI ItemsWrapGrid ItemWidth/ItemHeight).
+    -->
     <Grid>
-        <TextBlock Text="Custom page (TODO Phase 4)"
-                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- header -->
+        <Grid Grid.Row="0" Margin="32,26,32,8">
+            <StackPanel VerticalAlignment="Center">
+                <TextBlock Text="{loc:Loc CustomTitle}" FontSize="20" FontWeight="SemiBold" />
+                <TextBlock x:Name="lblStatus" FontSize="11"
+                           Foreground="{DynamicResource MahApps.Brushes.Gray}" />
+            </StackPanel>
+        </Grid>
+
+        <!-- empty state -->
+        <StackPanel x:Name="panelEmpty" Grid.Row="1"
+                    VerticalAlignment="Center" HorizontalAlignment="Center"
+                    Opacity="0.45">
+            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8F4;"
+                       FontSize="36" HorizontalAlignment="Center" />
+            <TextBlock Text="{loc:Loc CustomEmptyHint}"
+                       FontSize="13" HorizontalAlignment="Center" Margin="0,8,0,0" />
+            <TextBlock Text="{loc:Loc CustomEmptyHint2}"
+                       FontSize="12" TextWrapping="Wrap" TextAlignment="Center"
+                       MaxWidth="240" Margin="0,4,0,0" />
+        </StackPanel>
+
+        <!-- card grid -->
+        <Grid x:Name="panelList" Grid.Row="1" Visibility="Collapsed">
+            <ItemsControl x:Name="listCustom" Padding="12,0,12,80">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <!-- WrapPanel is native WPF; no NuGet needed -->
+                        <WrapPanel Orientation="Horizontal" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate DataType="{x:Type vm:CustomEntryVm}">
+                        <Border Width="220" Height="160" Margin="0,0,8,8"
+                                Background="{DynamicResource MahApps.Brushes.Gray10}"
+                                BorderBrush="{DynamicResource MahApps.Brushes.Gray.SemiTransparent}"
+                                BorderThickness="1" CornerRadius="6"
+                                Opacity="{Binding EnabledOpacity}">
+                            <Grid Margin="14,10">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="*" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+
+                                <!-- Header: name + ··· menu -->
+                                <Grid Grid.Row="0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0"
+                                               Text="{Binding Name}"
+                                               FontSize="13" FontWeight="SemiBold"
+                                               VerticalAlignment="Center"
+                                               TextTrimming="CharacterEllipsis" />
+                                    <Button Grid.Column="1"
+                                            Content="&#xE712;"
+                                            FontFamily="Segoe MDL2 Assets"
+                                            FontSize="13"
+                                            Padding="6,2"
+                                            Click="More_Click"
+                                            Tag="{Binding}" />
+
+                                    <!-- ContextMenu replaces WinUI MenuFlyout.
+                                         Items built in code-behind so we can
+                                         set Tag dynamically. -->
+                                </Grid>
+
+                                <!-- Middle: description (scripts) or status (INI) -->
+                                <TextBlock Grid.Row="1"
+                                           Text="{Binding Description}"
+                                           FontSize="11" TextWrapping="Wrap"
+                                           MaxHeight="60"
+                                           TextTrimming="CharacterEllipsis"
+                                           Foreground="{DynamicResource MahApps.Brushes.Gray}"
+                                           VerticalAlignment="Top"
+                                           Visibility="{Binding ScriptVisibility}" />
+                                <TextBlock Grid.Row="1"
+                                           Text="{Binding StatusText}"
+                                           FontSize="11"
+                                           Foreground="{DynamicResource MahApps.Brushes.Gray}"
+                                           VerticalAlignment="Top"
+                                           Visibility="{Binding IniVisibility}" />
+
+                                <!-- Action: Run (scripts) or Toggle (INI) -->
+                                <Button Grid.Row="2"
+                                        Content="&#xE768;"
+                                        Tag="{Binding}"
+                                        FontFamily="Segoe MDL2 Assets"
+                                        FontSize="12"
+                                        HorizontalAlignment="Center"
+                                        Padding="24,4"
+                                        Style="{StaticResource MahApps.Styles.Button.Square.Accent}"
+                                        Click="RunScript_Click"
+                                        Visibility="{Binding ScriptVisibility}"
+                                        ToolTip="{loc:Loc BtnRunScript}" />
+                                <CheckBox Grid.Row="2"
+                                          IsChecked="{Binding IsEnabled}"
+                                          HorizontalAlignment="Right"
+                                          VerticalAlignment="Center"
+                                          Visibility="{Binding IniVisibility}" />
+                            </Grid>
+                        </Border>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+
+            <!-- floating action button -->
+            <Button Content="+ New"
+                    HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                    Style="{StaticResource MahApps.Styles.Button.Square.Accent}"
+                    Margin="0,0,32,16"
+                    Padding="16,8"
+                    Click="BtnNew_Click" />
+        </Grid>
     </Grid>
 </UserControl>
