@@ -45,8 +45,12 @@ public partial class App : Application
 
         if (isAuto)
         {
+            // Fire-and-forget: SilentRunner is responsible for invoking Shutdown()
+            // on the dispatcher once its async work (log file, post-clean, /SHUTDOWN
+            // command) is done. Calling Shutdown() here would tear down the message
+            // pump before RunAsync finishes, so the log would never be written and
+            // the shutdown command would never run.
             _ = SilentRunner.RunAsync(isShutdown);
-            Shutdown();
             return;
         }
 

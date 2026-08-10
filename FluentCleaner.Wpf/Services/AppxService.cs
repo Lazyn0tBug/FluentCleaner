@@ -71,8 +71,13 @@ public static class AppxService
     // Returns true when PowerShell exits with code 0 (package gone or never existed).
     public static async Task<bool> RemoveAsync(AppxEntry entry)
     {
+        // Package names are embedded inside a PowerShell single-quoted string.
+        // A single quote in PackageName would otherwise close the literal and
+        // let the rest execute as PowerShell — escape it as '' (PowerShell's
+        // own escape for single quotes inside a single-quoted string).
+        var safeName = entry.PackageName.Replace("'", "''");
         var exitCode = await RunPsAsync(
-            $"Get-AppxPackage -Name '*{entry.PackageName}*' | Remove-AppxPackage");
+            $"Get-AppxPackage -Name '*{safeName}*' | Remove-AppxPackage");
         return exitCode == 0;
     }
 

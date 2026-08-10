@@ -220,15 +220,17 @@ public class CleaningService
     }
 
     /* Cleans up empty folders left behind by a REMOVESELF clean.
-       Order matters: deepest first, so parent directories become empty before we try to delete them.
-       The root folder itself is deleted last if it ends up empty too. */
+       Order matters: deepest first, so child directories are pruned before their
+       parents. Counting separators is the reliable depth metric; sorting by string
+       length looks similar but breaks on long single-segment names like
+       "C:\VeryLongAppName\". The root folder itself is deleted last if empty. */
     private static void TryPruneEmptyDirs(string path)
     {
         if (!Directory.Exists(path)) return;
         try
         {
             foreach (var sub in Directory.GetDirectories(path, "*", SearchOption.AllDirectories)
-                                         .OrderByDescending(d => d.Length))
+                                         .OrderByDescending(d => d.Count(c => c == '\\' || c == '/')))
             {
                 if (Directory.GetFileSystemEntries(sub).Length == 0)
                     Directory.Delete(sub);

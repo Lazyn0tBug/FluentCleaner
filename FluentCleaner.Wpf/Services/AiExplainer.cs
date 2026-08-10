@@ -10,7 +10,9 @@ namespace FluentCleaner.Services;
 // selected in Settings. Results are cached per provider, language and rule.
 public static class AiExplainer
 {
-    private static readonly HttpClient _http = new();
+    // 30 s ceiling on every request — fail fast on a hung provider instead of
+    // blocking the UI thread for the HttpClient default of 100 s.
+    private static readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(30) };
     private static readonly Dictionary<string, string> _cache = new(StringComparer.OrdinalIgnoreCase);
 
     private static (string BaseUrl, string Model) ProviderInfo(string provider) => provider switch
