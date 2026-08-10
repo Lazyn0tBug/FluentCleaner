@@ -168,10 +168,19 @@ public class CleaningService
         try { dirs = await _pathLister.ListDirectoriesAsync(root, token); }
         catch { yield break; }
 
+        // Round 3.2-followup: IPathLister returns BARE NAMES on
+        // recursion (matches Directory.EnumerateDirectories). Rejoin
+        // them with the parent `root` so the recursive call has an
+        // absolute path. Without this, the BCL's Directory.Exists
+        // would resolve the relative name against the test runner's
+        // CWD and the subdir scan would silently no-op. The full paths
+        // also feed straight into FakeEntryStatistics.Setup-registered
+        // entries in tests, so no second lookup is needed.
         foreach (var sub in dirs)
         {
             token.ThrowIfCancellationRequested();
-            await foreach (var f in EnumerateFilesAsyncSafe(sub, patterns, recurse: true, token))
+            var subFull = Path.Combine(root, sub);
+            await foreach (var f in EnumerateFilesAsyncSafe(subFull, patterns, recurse: true, token))
                 yield return f;
         }
     }
