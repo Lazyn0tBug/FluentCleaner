@@ -115,10 +115,16 @@ public class CleaningService
         //!FIX!Skip reparse points (junctions & symlinks);Windows ships with traps like
         //C:\Users\All Users >> C:\ProgramData >>> All Users >>...forever ;)
         //Real content is always reachable via the canonical path;no need to follow aliases
+        //GetAttributes can throw UnauthorizedAccessException for ACL-protected folders
+        //(e.g. System Volume Information); treat that as "skip this folder", not "abort the whole scan"
         try
         {
             dirs = Directory.EnumerateDirectories(root)
-                              .Where(d => (File.GetAttributes(d) & FileAttributes.ReparsePoint) == 0);
+                              .Where(d =>
+                              {
+                                  try { return (File.GetAttributes(d) & FileAttributes.ReparsePoint) == 0; }
+                                  catch { return true; }   // can't read attrs → don't follow as a reparse point, just walk it
+                              });
         }
         catch { yield break; }
 

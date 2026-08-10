@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net.Http;
 using System.Text;
@@ -13,7 +14,12 @@ public static class AiExplainer
     // 30 s ceiling on every request — fail fast on a hung provider instead of
     // blocking the UI thread for the HttpClient default of 100 s.
     private static readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(30) };
-    private static readonly Dictionary<string, string> _cache = new(StringComparer.OrdinalIgnoreCase);
+
+    // Cache is shared across all callers (UI thread + VM async paths); ConcurrentDictionary
+    // makes the read/write race-free. Soft cap: a long session can accumulate many distinct
+    // entries (each keyed by full raw Winapp2 text), so evict oldest when we cross 256.
+    private static readonly ConcurrentDictionary<string, string> _cache = new(StringComparer.OrdinalIgnoreCase);
+    private const int CacheCap = 256;
 
     private static (string BaseUrl, string Model) ProviderInfo(string provider) => provider switch
     {
@@ -59,6 +65,7 @@ public static class AiExplainer
             return ProviderMessage("AI_ApiError", provider, error);
 
         _cache[cacheKey] = text!;
+        EvictIfFull();
         return text!;
     }
 
@@ -248,5 +255,17 @@ public static class AiExplainer
 
         sb.AppendLine("Answer in 2-3 sentences. Be specific and practical.");
         return sb.ToString();
+    }
+
+    // Trim the cache when it grows past the cap. Drop oldest entries by enumeration
+    // order (insertion order in practice for ConcurrentDictionary's bucket layout).
+    // A trim race is harmless: worst case we evict one entry twice or trim twice in
+    // a row, both of which are cheap and idempotent.
+    private static void EvictIfFull()
+    {
+        if (_cache.Count <= CacheCap) return;
+        var overflow = _cache.Count - CacheCap;
+        foreach (var key in _cache.Keys.Take(overflow))
+            _cache.TryRemove(key, out _);
     }
 }

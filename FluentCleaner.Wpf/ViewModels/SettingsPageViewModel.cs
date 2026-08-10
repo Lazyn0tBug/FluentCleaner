@@ -661,9 +661,9 @@ public partial class SettingsPageViewModel : ObservableObject
     {
         // Wipes all settings and rebuilds a fresh AppSettings instance.
         // Round 2 will replace this with a real IAppSettings reset.
-        var path = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "FluentCleaner", "settings.json");
+        // Use the path AppSettings itself reads from — in portable mode that's
+        // settings.json next to the exe, not the %AppData% one.
+        var path = AppSettings.SettingsFilePath;
         try { if (File.Exists(path)) File.Delete(path); } catch { }
         AppSettings.Reload();
         Refresh();

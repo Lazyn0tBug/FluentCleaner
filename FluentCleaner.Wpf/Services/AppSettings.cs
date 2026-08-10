@@ -27,6 +27,12 @@ public class AppSettings
     [JsonIgnore]
     public static bool IsPortable => SettingsFile == PortablePath;
 
+    // Exposed so SettingsPageViewModel.ResetToDefaults can delete the same file
+    // AppSettings actually reads from (portable or roaming). Hardcoding the
+    // roaming path leaves portable users with a settings file that never gets reset.
+    [JsonIgnore]
+    public static string SettingsFilePath => SettingsFile;
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNameCaseInsensitive = true,

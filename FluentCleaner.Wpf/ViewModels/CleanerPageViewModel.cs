@@ -567,16 +567,22 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
         StatusText         = ResourceService.Fmt("St_CategoryCleaning", categoryVm.Name);
         var progress       = new Progress<string>(msg => StatusText = msg);
 
-        var selected = categoryVm.Entries.Where(e => e.IsSelected).ToList();
-        foreach (var vm in selected.Where(vm => !_lastScan.Any(r => r.Entry == vm.Entry)))
-            await AnalyzeEntryInternalAsync(vm.Entry, progress, keepDetailSelection: false);
+        try
+        {
+            var selected = categoryVm.Entries.Where(e => e.IsSelected).ToList();
+            foreach (var vm in selected.Where(vm => !_lastScan.Any(r => r.Entry == vm.Entry)))
+                await AnalyzeEntryInternalAsync(vm.Entry, progress, keepDetailSelection: false);
 
-        var results               = _lastScan.Where(r => selected.Any(vm => vm.Entry == r.Entry)).ToList();
-        var (removed, freedBytes) = await CleanResultsAsync(results, progress);
+            var results               = _lastScan.Where(r => selected.Any(vm => vm.Entry == r.Entry)).ToList();
+            var (removed, freedBytes) = await CleanResultsAsync(results, progress);
 
-        UpdateTotalsFromLastScan();
-        StatusText = ResourceService.Fmt("St_CategoryCleanDone", categoryVm.Name, removed, ScanResult.FormatBytes(freedBytes));
-        IsBusy     = false;
+            UpdateTotalsFromLastScan();
+            StatusText = ResourceService.Fmt("St_CategoryCleanDone", categoryVm.Name, removed, ScanResult.FormatBytes(freedBytes));
+        }
+        finally
+        {
+            IsBusy = false;
+        }
     }
 
     // --- Warnings -----------------------------------------------------------

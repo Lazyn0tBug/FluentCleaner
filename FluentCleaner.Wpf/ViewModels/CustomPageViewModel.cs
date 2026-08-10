@@ -46,6 +46,7 @@ public partial class CustomPageViewModel : ObservableObject, IPageActions
                 .Concat(Directory.GetFiles(dir, "*.ini.disabled"))
                 .Concat(Directory.GetFiles(dir, "*.ps1")
                     .Where(f => !f.EndsWith(".disabled", StringComparison.OrdinalIgnoreCase)))
+                .Concat(Directory.GetFiles(dir, "*.ps1.disabled"))
                 .OrderBy(Path.GetFileName);
 
             return allFiles.Select(file =>
