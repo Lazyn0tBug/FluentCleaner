@@ -19,6 +19,11 @@ public static class ResourceService
     private static ImmutableDictionary<string, string>? _table;
     private static string _currentLang = "";
 
+    // Fires after SetLanguage successfully swaps the table. The Loc markup
+    // extension subscribes to refresh its bindings; code that caches a single
+    // string value (e.g. window titles) can also re-call Get() from here.
+    public static event Action? LanguageChanged;
+
     // Scans Strings\{lang}\ folders next to the exe for installed languages
     public static IReadOnlyList<string> GetAvailableLanguages()
     {
@@ -56,6 +61,7 @@ public static class ResourceService
 
         Volatile.Write(ref _table, newTable);
         Volatile.Write(ref _currentLang, resolved);
+        LanguageChanged?.Invoke();
     }
 
     // Returns the key itself as fallback when a string is missing

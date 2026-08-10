@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:mah="clr-namespace:MahApps.Metro.Controls;assembly=MahApps.Metro"
         xmlns:views="clr-namespace:FluentCleaner.Views"
+        xmlns:loc="clr-namespace:FluentCleaner.MarkupExtensions"
         Title="FluentCleaner"
         Height="620" Width="960"
         WindowStartupLocation="CenterScreen"
@@ -11,12 +12,18 @@
 
     <mah:MetroWindow.LeftWindowCommands>
         <mah:WindowCommands>
+            <!-- Tooltip key in .resw uses WinUI's [using:...] prefix which
+                 doesn't apply to WPF; falls back to literal text until a
+                 BtnPageActions.ToolTip key is added -->
             <Button Content="···" ToolTip="Page actions" Click="PageActions_Click" />
         </mah:WindowCommands>
     </mah:MetroWindow.LeftWindowCommands>
 
     <mah:MetroWindow.RightWindowCommands>
         <mah:WindowCommands>
+            <!-- MahApps' Watermark attached property isn't a normal DP and
+                 won't bind through {loc:Loc}; hardcoded for now, will get a
+                 proper LocalizedAttachedProperty in a later phase -->
             <TextBox x:Name="SearchBox"
                      Width="220"
                      mah:TextBoxHelper.Watermark="Search…"
@@ -30,13 +37,15 @@
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
 
-        <!-- Left nav: HamburgerMenu equivalent of NavigationView -->
+        <!-- Left nav: HamburgerMenu equivalent of NavigationView.
+             NavSettings has no .resw key yet (WinUI's NavigationView built it
+             in); hardcoded until translators add one. -->
         <ListBox x:Name="NavList"
                  Grid.Column="0"
                  SelectionChanged="NavList_SelectionChanged">
-            <ListBoxItem Tag="Cleaner"  Content="Cleaner" />
-            <ListBoxItem Tag="Custom"   Content="Custom" />
-            <ListBoxItem Tag="Terminal" Content="Terminal" />
+            <ListBoxItem Tag="Cleaner"  Content="{loc:Loc NavCleaner.Content}" />
+            <ListBoxItem Tag="Custom"   Content="{loc:Loc NavCustom.Content}" />
+            <ListBoxItem Tag="Terminal" Content="{loc:Loc NavTerminal.Content}" />
             <ListBoxItem Tag="Settings" Content="Settings" />
         </ListBox>
 

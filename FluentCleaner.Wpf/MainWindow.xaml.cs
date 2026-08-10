@@ -43,10 +43,8 @@ public partial class MainWindow : MetroWindow
     {
         bool searchable = PageHost.Content is ISearchablePage;
         SearchBox.IsEnabled = searchable;
-        // P3 fix: explain *why* the box is disabled so users don't think it's broken
-        SearchBox.ToolTip = searchable
-            ? null
-            : ResourceService.Get("St_SearchNotAvailable");
+        // P3: explain *why* the box is disabled — needs St_SearchNotAvailable in
+        // every .resw, deferred until translators have a chance to add it
     }
 
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
