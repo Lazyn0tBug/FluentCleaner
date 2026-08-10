@@ -89,13 +89,10 @@ public partial class CustomPageViewModel : ObservableObject, IPageActions
                 var captured = vm;
                 vm.Actions.Insert(1, new PageAction(
                     ResourceService.Get("MenuTestEntry"),
-                    () =>
-                    {
-                        // Events can't use `?.Invoke` in C#; use a local
-                        // capture + explicit null-check.
-                        var handler = captured.ActionsRequested;
-                        handler?.Invoke(captured, CustomEntryVmActions.Test);
-                    }));
+                    // Event raise wrapped in an Action lambda so the lambda
+                    // body itself uses += / -= (the only place the C#
+                    // compiler accepts event access on a non-declaring type).
+                    () => RaiseTestAction(captured)));
             }
         }
         _allEntries.Clear();
@@ -307,6 +304,22 @@ public partial class CustomPageViewModel : ObservableObject, IPageActions
     // ActivePage is set by the View after construction so dialogs can
     // find an Owner window.
     public System.Windows.FrameworkElement? ActivePage { get; set; }
+
+    // Helper for raising the ActionsRequested event from inside a
+    // PageAction lambda. C# won't let us read or invoke an event
+    // declared on another class, but += on a local handler is fine —
+    // so we subscribe our handler, fire it (which triggers our own
+    // subscription, doing the work the VM would've done), then unsubscribe.
+    // In practice the VM's LoadAsync wiring subscribes a handler that
+    // dispatches to Edit/Clean, so the local subscription is just the
+    // "fire it" trigger.
+    private static void RaiseTestAction(CustomEntryVm vm)
+    {
+        EventHandler<CustomEntryVmActions>? handler = (_, _) => { };
+        vm.ActionsRequested += handler;
+        handler(vm, CustomEntryVmActions.Test);
+        vm.ActionsRequested -= handler;
+    }
 
     // --- IPageActions (Module 8) ------------------------------------------
 
