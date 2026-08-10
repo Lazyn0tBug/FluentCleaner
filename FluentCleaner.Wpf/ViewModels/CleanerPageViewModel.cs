@@ -4,6 +4,7 @@ using FluentCleaner.Views;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 
 namespace FluentCleaner.ViewModels;
 
@@ -187,7 +188,39 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
     {
         var entry = Categories.SelectMany(c => c.Entries)
                               .FirstOrDefault(e => e.Name == SelectedResultLine?.AppName);
-        if (entry is not null) await CleanSingleEntryAsync(entry);
+        if (entry is null) return;
+        // Same pre-flight as the row [..] menu's "Clean Entry" so the
+        // user can't bypass the running-browser / warning gate by using
+        // the right-pane button instead.
+        if (!await CheckRunningBrowsersAsync([entry])) return;
+        if (!await ConfirmWarningsAsync(GetWarningsForEntry(entry))) return;
+        await CleanSingleEntryAsync(entry);
+    }
+
+    // Shared pre-flight: any caller about to invoke a clean entry-point
+    // (single, category, full) goes through here. Returns true on proceed.
+    public Task<bool> CheckRunningBrowsersAsync(IEnumerable<CleanerEntryViewModel>? selectedEntries = null)
+    {
+        var codes = (selectedEntries ?? Categories.SelectMany(c => c.Entries).Where(x => x.IsSelected))
+            .Select(x => x.Entry.LangSecRef ?? -1);
+        var running = _browserDetection.GetRunning(codes);
+        if (running.Count == 0) return Task.FromResult(true);
+        return _dialog.ConfirmAsync(
+            ResourceService.Get("DlgBrowsersTitle"),
+            ResourceService.Fmt("DlgBrowsersMessage", string.Join(", ", running)),
+            DialogSeverity.Warning);
+    }
+
+    public Task<bool> ConfirmWarningsAsync(IReadOnlyList<string> warnings)
+    {
+        if (warnings.Count == 0) return Task.FromResult(true);
+        var text = ResourceService.Get("DlgWarningMessage")
+            + $"{Environment.NewLine}{Environment.NewLine}"
+            + string.Join($"{Environment.NewLine}{Environment.NewLine}", warnings);
+        return _dialog.ConfirmAsync(
+            ResourceService.Get("DlgWarningTitle"),
+            text,
+            DialogSeverity.Warning);
     }
 
     // --- Load ---------------------------------------------------------------
@@ -313,13 +346,7 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
             return;
 
         var warnings = GetWarningsForSelectedEntries();
-        if (warnings.Count > 0 && !await _dialog.ConfirmAsync(
-                ResourceService.Get("DlgWarningTitle"),
-                ResourceService.Get("DlgWarningMessage")
-                    + $"{Environment.NewLine}{Environment.NewLine}"
-                    + string.Join($"{Environment.NewLine}{Environment.NewLine}", warnings),
-                DialogSeverity.Warning))
-            return;
+        if (!await ConfirmWarningsAsync(warnings)) return;
 
         // Hitting Clean without a scan first is okay.
         // We quietly do the scan and then continue.

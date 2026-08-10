@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -13,12 +12,11 @@ public partial class CleanerPage : UserControl, ISearchablePage, IPageActions
 {
     public CleanerPageViewModel ViewModel { get; } = new();
 
-    // Module 1: process-name lookup moves out of the View.
-    private readonly IBrowserDetectionService _browserDetection = new BrowserDetectionService();
-    // Module 2: MessageBox wrapping. The View no longer references
-    // System.Windows.MessageBox directly (the AI-explanation Window
-    // dialog stays inline — it's a streaming dialog, not a confirmation).
-    private readonly IDialogService _dialog = new MessageBoxDialogService();
+    // Module 1 + 2: process-name lookup and MessageBox wrapping moved out
+    // of the View (BrowserDetectionService / MessageBoxDialogService).
+    // The View no longer holds either — both are injected into the VM so
+    // the pre-flight gates (CheckRunningBrowsersAsync / ConfirmWarningsAsync)
+    // are reusable from any VM-side clean entry-point.
 
     private bool _loaded;
 
@@ -26,6 +24,19 @@ public partial class CleanerPage : UserControl, ISearchablePage, IPageActions
     {
         InitializeComponent();
         DataContext = ViewModel;
+
+        // Subscribe to the VM's category/entry events. RebuildCategories
+        // replaces the VMs on every Refresh, so we wire on the
+        // CollectionChanged events instead of a one-shot foreach — otherwise
+        // post-Refresh categories/entries have no subscribers and their
+        // dropdown menu items become inert.
+        ViewModel.Categories.CollectionChanged += (_, e) =>
+        {
+            if (e.NewItems is null) return;
+            foreach (CleanerCategoryViewModel cat in e.NewItems)
+                WireCategory(cat);
+        };
+        foreach (var cat in ViewModel.Categories) WireCategory(cat);
 
         Loaded += async (_, _) =>
         {
@@ -36,34 +47,39 @@ public partial class CleanerPage : UserControl, ISearchablePage, IPageActions
             var paths = AppSettings.Instance.ResolveDatabasePaths().ToList();
             if (paths.Count == 0) paths.Add(Path.Combine(AppContext.BaseDirectory, "Winapp2.ini"));
             await ViewModel.LoadWinapp2Async(paths);
-
-            // Module 5: subscribe to each category/entry's events so the
-            // dropdown menu items raise them and we dispatch to the page
-            // VM's AnalyzeCategoryAsync / CleanCategoryAsync / etc.
-            foreach (var cat in ViewModel.Categories)
-            {
-                cat.AnalyzeCategoryRequested += vm => _ = ViewModel.AnalyzeCategoryAsync(vm);
-                cat.CleanCategoryRequested    += async vm =>
-                {
-                    var selected = vm.Entries.Where(e => e.IsSelected).ToList();
-                    if (!await CheckRunningBrowsersAsync(selected)) return;
-                    if (!await ConfirmWarningsAsync(ViewModel.GetWarningsForCategory(vm))) return;
-                    await ViewModel.CleanCategoryAsync(vm);
-                };
-                foreach (var entry in cat.Entries)
-                {
-                    entry.AnalyzeEntryRequested += vm => _ = ViewModel.AnalyzeSingleEntryAsync(vm);
-                    entry.CleanEntryRequested    += async vm =>
-                    {
-                        if (!await CheckRunningBrowsersAsync([vm])) return;
-                        if (!await ConfirmWarningsAsync(ViewModel.GetWarningsForEntry(vm))) return;
-                        await ViewModel.CleanSingleEntryAsync(vm);
-                    };
-                    entry.ExplainEntryRequested += vm => ExplainEntry(vm);
-                    entry.ShowSourceRequested   += vm => ShowEntrySource(vm);
-                }
-            }
         };
+    }
+
+    private void WireCategory(CleanerCategoryViewModel cat)
+    {
+        cat.AnalyzeCategoryRequested += vm => _ = ViewModel.AnalyzeCategoryAsync(vm);
+        cat.CleanCategoryRequested   += async vm =>
+        {
+            var selected = vm.Entries.Where(e => e.IsSelected).ToList();
+            if (!await ViewModel.CheckRunningBrowsersAsync(selected)) return;
+            if (!await ViewModel.ConfirmWarningsAsync(ViewModel.GetWarningsForCategory(vm))) return;
+            await ViewModel.CleanCategoryAsync(vm);
+        };
+        cat.Entries.CollectionChanged += (_, e) =>
+        {
+            if (e.NewItems is null) return;
+            foreach (CleanerEntryViewModel entry in e.NewItems)
+                WireEntry(entry);
+        };
+        foreach (var entry in cat.Entries) WireEntry(entry);
+    }
+
+    private void WireEntry(CleanerEntryViewModel entry)
+    {
+        entry.AnalyzeEntryRequested += vm => _ = ViewModel.AnalyzeSingleEntryAsync(vm);
+        entry.CleanEntryRequested   += async vm =>
+        {
+            if (!await ViewModel.CheckRunningBrowsersAsync([vm])) return;
+            if (!await ViewModel.ConfirmWarningsAsync(ViewModel.GetWarningsForEntry(vm))) return;
+            await ViewModel.CleanSingleEntryAsync(vm);
+        };
+        entry.ExplainEntryRequested += vm => ExplainEntry(vm);
+        entry.ShowSourceRequested   += vm => ShowEntrySource(vm);
     }
 
     // ISearchablePage - wire to the VM's SearchText property
@@ -185,39 +201,5 @@ public partial class CleanerPage : UserControl, ISearchablePage, IPageActions
     {
         if (ViewModel.RunCleanerCommand is IAsyncRelayCommand asyncCmd)
             await asyncCmd.ExecuteAsync(null);
-    }
-
-    // ----- Confirmation dialogs (WPF has no ContentDialog; use MessageBox) -----
-
-    private Task<bool> CheckRunningBrowsersAsync(IEnumerable<CleanerEntryViewModel>? selectedEntries = null)
-    {
-        var selectedCodes = (selectedEntries ?? ViewModel.Categories.SelectMany(c => c.Entries).Where(x => x.IsSelected))
-            .Select(x => x.Entry.LangSecRef ?? -1);
-
-        // Module 1: lookup lives in IBrowserDetectionService now. The
-        // MessageBox is still inline — Module 2 will wrap it in
-        // IDialogService.
-        var running = _browserDetection.GetRunning(selectedCodes);
-
-        if (running.Count == 0) return Task.FromResult(true);
-
-        return _dialog.ConfirmAsync(
-            ResourceService.Get("DlgBrowsersTitle"),
-            ResourceService.Fmt("DlgBrowsersMessage", string.Join(", ", running)),
-            DialogSeverity.Warning);
-    }
-
-    private Task<bool> ConfirmWarningsAsync(IReadOnlyList<string> warnings)
-    {
-        if (warnings.Count == 0) return Task.FromResult(true);
-
-        var text = ResourceService.Get("DlgWarningMessage")
-            + $"{Environment.NewLine}{Environment.NewLine}"
-            + string.Join($"{Environment.NewLine}{Environment.NewLine}", warnings);
-
-        return _dialog.ConfirmAsync(
-            ResourceService.Get("DlgWarningTitle"),
-            text,
-            DialogSeverity.Warning);
     }
 }
