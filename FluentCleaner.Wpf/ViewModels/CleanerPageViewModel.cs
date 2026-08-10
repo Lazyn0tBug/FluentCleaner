@@ -17,6 +17,20 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
     private readonly CleaningService   _cleaner       = new();
     private readonly CustomEntryService _customService = new();
 
+    // Module 6: pre-flight checks now live inside RunCleanerAsync.
+    // Constructors default to the production services; tests pass stubs.
+    private readonly IBrowserDetectionService _browserDetection;
+    private readonly IDialogService            _dialog;
+
+    public CleanerPageViewModel()
+        : this(new BrowserDetectionService(), new MessageBoxDialogService()) { }
+
+    public CleanerPageViewModel(IBrowserDetectionService browserDetection, IDialogService dialog)
+    {
+        _browserDetection = browserDetection;
+        _dialog            = dialog;
+    }
+
     private readonly List<ScanResult> _lastScan = [];       // hand-off between "Analyze" and "Clean"
     private List<CleanerEntry> _loadedEntries    = [];      // installed main-DB entries + all enabled custom entries (custom skips IsInstalled)
     private List<string> _lastPaths = [];                   // stored so Refresh can reload without the paths being passed again
@@ -285,6 +299,28 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
     [RelayCommand(CanExecute = nameof(CanClean))]
     private async Task RunCleanerAsync()
     {
+        // Module 6: pre-flight checks live here. The user can cancel at
+        // either gate (running browser, warned entries); a 'No' answer
+        // aborts the clean without touching disk.
+        var running = _browserDetection.GetRunning(
+            Categories.SelectMany(c => c.Entries)
+                      .Where(e => e.IsSelected)
+                      .Select(e => e.Entry.LangSecRef ?? -1));
+        if (running.Count > 0 && !await _dialog.ConfirmAsync(
+                ResourceService.Get("DlgBrowsersTitle"),
+                ResourceService.Fmt("DlgBrowsersMessage", string.Join(", ", running)),
+                DialogSeverity.Warning))
+            return;
+
+        var warnings = GetWarningsForSelectedEntries();
+        if (warnings.Count > 0 && !await _dialog.ConfirmAsync(
+                ResourceService.Get("DlgWarningTitle"),
+                ResourceService.Get("DlgWarningMessage")
+                    + $"{Environment.NewLine}{Environment.NewLine}"
+                    + string.Join($"{Environment.NewLine}{Environment.NewLine}", warnings),
+                DialogSeverity.Warning))
+            return;
+
         // Hitting Clean without a scan first is okay.
         // We quietly do the scan and then continue.
         if (_lastScan.Count == 0)

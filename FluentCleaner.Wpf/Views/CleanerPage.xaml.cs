@@ -176,15 +176,13 @@ public partial class CleanerPage : UserControl, ISearchablePage, IPageActions
         btn.ContextMenu.IsOpen = true;
     }
 
-    // Run Cleaner button - uses Click (not Command) because of the warning flows.
-    // IAsyncRelayCommand.ExecuteAsync must be awaited explicitly in WPF; CT.Mvvm's
-    // Command binding would otherwise fire-and-forget it.
+    // Module 6: Run Cleaner no longer needs a Click handler in the View.
+    // The pre-flight checks (browser detection + warning confirm) live
+    // inside CleanerPageViewModel.RunCleanerAsync; the View just invokes
+    // the command. The button's Command binding in CleanerPage.xaml uses
+    // ExecuteAsync implicitly via the AsyncRelayCommand binding.
     private async void RunCleaner_Click(object sender, RoutedEventArgs e)
     {
-        if (!ViewModel.RunCleanerCommand.CanExecute(null)) return;
-        if (!await CheckRunningBrowsersAsync()) return;
-        if (!await ConfirmWarningsAsync(ViewModel.GetWarningsForSelectedEntries())) return;
-
         if (ViewModel.RunCleanerCommand is IAsyncRelayCommand asyncCmd)
             await asyncCmd.ExecuteAsync(null);
     }
