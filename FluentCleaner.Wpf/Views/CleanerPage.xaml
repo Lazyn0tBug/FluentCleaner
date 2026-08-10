@@ -57,9 +57,7 @@
                                       Margin="8,3,8,0" Padding="0">
 
                                 <Expander.Header>
-                                    <Grid HorizontalAlignment="Stretch"
-                                          MouseEnter="CatHeader_MouseEnter"
-                                          MouseLeave="CatHeader_MouseLeave">
+                                    <Grid HorizontalAlignment="Stretch">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
@@ -74,7 +72,8 @@
                                                 FontFamily="Segoe MDL2 Assets"
                                                 FontSize="13"
                                                 Width="26" Height="26" Padding="0"
-                                                Margin="8,0,0,0" Opacity="0"
+                                                Margin="8,0,0,0"
+                                                Style="{StaticResource RevealOnHover}"
                                                 Click="CatActions_Click"
                                                 Tag="{Binding}" />
                                     </Grid>
@@ -83,9 +82,7 @@
                                 <ItemsControl ItemsSource="{Binding Entries}" Padding="4,0,0,4">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate DataType="{x:Type vm:CleanerEntryViewModel}">
-                                            <Grid Margin="16,2,0,1"
-                                                  MouseEnter="EntryRow_MouseEnter"
-                                                  MouseLeave="EntryRow_MouseLeave">
+                                            <Grid Margin="16,2,0,1">
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="*" />
                                                     <ColumnDefinition Width="Auto" />
@@ -122,7 +119,8 @@
                                                         FontFamily="Segoe MDL2 Assets"
                                                         FontSize="10"
                                                         Width="22" Height="22" Padding="0"
-                                                        Margin="0,0,4,0" Opacity="0"
+                                                        Margin="0,0,4,0"
+                                                        Style="{StaticResource RevealOnHover}"
                                                         Click="EntryActions_Click"
                                                         Tag="{Binding}" />
                                             </Grid>

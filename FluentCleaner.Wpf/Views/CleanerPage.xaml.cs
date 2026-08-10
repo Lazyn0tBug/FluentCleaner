@@ -203,19 +203,8 @@ public partial class CleanerPage : UserControl, ISearchablePage, IPageActions
         await ViewModel.CleanCategoryAsync(vm);
     }
 
-    // Hover effect: show/hide the [...] button.
-    // Replaces WinUI's PointerEntered/Exited; same logic, WPF event types.
-    private void CatHeader_MouseEnter(object sender, MouseEventArgs e) => SetMenuButtonOpacity(sender, 1);
-    private void CatHeader_MouseLeave(object sender, MouseEventArgs e) => SetMenuButtonOpacity(sender, 0);
-    private void EntryRow_MouseEnter(object sender, MouseEventArgs e) => SetMenuButtonOpacity(sender, 1);
-    private void EntryRow_MouseLeave(object sender, MouseEventArgs e) => SetMenuButtonOpacity(sender, 0);
-
-    private static void SetMenuButtonOpacity(object sender, double opacity)
-    {
-        if (sender is System.Windows.Controls.Grid g)
-            foreach (var btn in g.Children.OfType<Button>())
-                btn.Opacity = opacity;
-    }
+    // Hover effect moved to XAML DataTrigger (see the RevealOnHover
+    // Style in CleanerPage.xaml). MouseEnter/Leave code-behind is gone.
 
     // Pop the [...] menu - same UX as WinUI's MenuFlyout, built in code so
     // each card gets its own MenuItem with the right Tag (the VM).

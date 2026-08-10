@@ -11,4 +11,18 @@
     <SolidColorBrush x:Key="DividerStrokeColorDefaultBrush"
                      Color="{DynamicResource MahApps.Colors.Gray7}" />
 
+    <!-- RevealOnHover: target buttons stay invisible until their parent Grid
+         is hovered. Used by CleanerPage's [...] buttons on category headers
+         and entry rows. Replaces the old MouseEnter/MouseLeave code-behind. -->
+    <Style x:Key="RevealOnHover" TargetType="Button">
+        <Setter Property="Opacity" Value="0" />
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding IsMouseOver,
+                                          RelativeSource={RelativeSource AncestorType=Grid}}"
+                          Value="True">
+                <Setter Property="Opacity" Value="1" />
+            </DataTrigger>
+        </Style.Triggers>
+    </Style>
+
 </ResourceDictionary>
