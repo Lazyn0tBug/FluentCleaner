@@ -1,0 +1,17 @@
+{
+  "$schema": "fcs/cleaner-entries/v1",
+  "entries": [
+    { "section": "Windows Installer",          "ordinal":   1 },
+    { "section": "Windows Update",             "ordinal":   2 },
+    { "section": "Recycle Bin",                "ordinal":   3 },
+    { "section": "Thumbnails",                 "ordinal":   4 },
+    { "section": "Windows Defender",           "ordinal":   5 },
+    { "section": "Microsoft Edge",             "ordinal":  17 },
+    { "section": "Google Chrome",              "ordinal":  42 },
+    { "section": "Firefox",                    "ordinal":  58 },
+    { "section": "Brave",                      "ordinal":  64 },
+    { "section": "Spotify",                    "ordinal":  82 },
+    { "section": "Steam",                      "ordinal":  91 },
+    { "section": "Discord",                    "ordinal": 108 }
+  ]
+}

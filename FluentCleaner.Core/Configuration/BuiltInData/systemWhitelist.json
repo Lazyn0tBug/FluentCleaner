@@ -1,0 +1,12 @@
+{
+  "$schema": "fcs/system-whitelist/v1",
+  "entries": [
+    { "id": "WindowsDrive.001.000", "normalizedPrefix": "c:\\",                          "reason": "drive root" },
+    { "id": "WindowsDrive.002.000", "normalizedPrefix": "c:\\windows",                  "reason": "OS runtime" },
+    { "id": "WindowsDrive.003.000", "normalizedPrefix": "c:\\program files",            "reason": "per-machine installs" },
+    { "id": "WindowsDrive.004.000", "normalizedPrefix": "c:\\program files (x86)",      "reason": "32-bit per-machine installs" },
+    { "id": "WindowsDrive.005.000", "normalizedPrefix": "c:\\programdata",              "reason": "shared machine state" },
+    { "id": "WindowsDrive.006.000", "normalizedPrefix": "c:\\users",                    "reason": "user profile root" },
+    { "id": "WindowsDrive.007.000", "normalizedPrefix": "${AppContext.BaseDirectory}",  "reason": "the running executable itself" }
+  ]
+}
