@@ -79,41 +79,9 @@ public partial class CleanerPage : UserControl, ISearchablePage, IPageActions
             ViewModel.OpenInExplorerCommand.Execute(line.Text);
     }
 
-    // Right-click "Exclude file" - protects just this one file (FILE|dir|name)
-    private void ExcludeFile_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not MenuItem { Tag: string path } || string.IsNullOrWhiteSpace(path)) return;
-        if (path.StartsWith("HK", StringComparison.OrdinalIgnoreCase)) return;
-
-        var dir = Path.GetDirectoryName(path);
-        var file = Path.GetFileName(path);
-        if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(file)) return;
-
-        AddGlobalExclusion($"FILE|{dir}|{file}", ResourceService.Fmt("St_ExcludedFile", file));
-    }
-
-    // Right-click "Exclude folder" - protects the entire parent folder tree (PATH|dir)
-    private void ExcludeFolder_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not MenuItem { Tag: string path } || string.IsNullOrWhiteSpace(path)) return;
-        if (path.StartsWith("HK", StringComparison.OrdinalIgnoreCase)) return;
-
-        var dir = Path.GetDirectoryName(path);
-        if (string.IsNullOrEmpty(dir)) return;
-
-        AddGlobalExclusion($"PATH|{dir}", ResourceService.Fmt("St_ExcludedFolder", dir));
-    }
-
-    private void AddGlobalExclusion(string rule, string status)
-    {
-        var settings = AppSettings.Instance;
-        if (settings.GlobalExclusions.Contains(rule, StringComparer.OrdinalIgnoreCase)) return;
-
-        settings.GlobalExclusions.Add(rule);
-        settings.GlobalExclusionsEnabled = true;
-        settings.Save();
-        ViewModel.StatusText = status;
-    }
+    // Right-click "Exclude file" / "Exclude folder" moved to VM
+    // (Module 3: AddFileExclusionCommand / AddFolderExclusionCommand).
+    // The ContextMenu in CleanerPage.xaml now binds Command directly.
 
     // Per-entry actions. Tag={Binding} on the menu Button passes the VM directly.
     private async void EntryAnalyze_Click(object sender, RoutedEventArgs e)

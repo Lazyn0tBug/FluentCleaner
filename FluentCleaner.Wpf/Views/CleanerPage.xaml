@@ -271,8 +271,18 @@
                         <Grid>
                             <Grid.ContextMenu>
                                 <ContextMenu>
-                                    <MenuItem Header="{loc:Loc MenuExcludeFile}" Click="ExcludeFile_Click" Tag="{Binding Text}" />
-                                    <MenuItem Header="{loc:Loc MenuExcludeFolder}" Click="ExcludeFolder_Click" Tag="{Binding Text}" />
+                                    <!-- Module 3: MenuItem binds directly to VM commands
+                                         instead of Click handlers. AncestorType=UserControl
+                                         walks past the per-row DataContext (DetailLine) to
+                                         reach the page's DataContext (CleanerPageViewModel). -->
+                                    <MenuItem Header="{loc:Loc MenuExcludeFile}"
+                                              Command="{Binding DataContext.AddFileExclusionCommand,
+                                                                RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                              CommandParameter="{Binding Text}" />
+                                    <MenuItem Header="{loc:Loc MenuExcludeFolder}"
+                                              Command="{Binding DataContext.AddFolderExclusionCommand,
+                                                                RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                              CommandParameter="{Binding Text}" />
                                 </ContextMenu>
                             </Grid.ContextMenu>
                             <TextBlock Text="{Binding Text}"

@@ -111,6 +111,41 @@ public partial class CleanerPageViewModel : ObservableObject
         Process.Start("explorer.exe", $"/select,\"{path}\"");
     }
 
+    // Module 3: global-exclusion mutations extracted from CleanerPage's
+    // ExcludeFile_Click / ExcludeFolder_Click. Both commands route through
+    // AddGlobalExclusionCore with the Winapp2 exclude-syntax ("FILE|dir|name"
+    // or "PATH|dir"). AppSettings.Instance is still the singleton — the
+    // Round 2 JsonSettingsStore will replace it later.
+    [RelayCommand]
+    private void AddFileExclusion(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || path.StartsWith("HK", StringComparison.OrdinalIgnoreCase)) return;
+        var dir  = Path.GetDirectoryName(path);
+        var file = Path.GetFileName(path);
+        if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(file)) return;
+        AddGlobalExclusionCore($"FILE|{dir}|{file}", ResourceService.Fmt("St_ExcludedFile", file));
+    }
+
+    [RelayCommand]
+    private void AddFolderExclusion(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || path.StartsWith("HK", StringComparison.OrdinalIgnoreCase)) return;
+        var dir = Path.GetDirectoryName(path);
+        if (string.IsNullOrEmpty(dir)) return;
+        AddGlobalExclusionCore($"PATH|{dir}", ResourceService.Fmt("St_ExcludedFolder", dir));
+    }
+
+    private void AddGlobalExclusionCore(string rule, string status)
+    {
+        var settings = AppSettings.Instance;
+        if (settings.GlobalExclusions.Contains(rule, StringComparer.OrdinalIgnoreCase)) return;
+
+        settings.GlobalExclusions.Add(rule);
+        settings.GlobalExclusionsEnabled = true;
+        settings.Save();
+        StatusText = status;
+    }
+
     // Cleans only the entry currently shown in the detail pane.
     [RelayCommand] private async Task CleanSelected()
     {
