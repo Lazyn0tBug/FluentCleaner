@@ -7,6 +7,8 @@
     <conv:BoolToVisibilityConverter x:Key="BoolToVisibility" />
     <conv:NullToVisibilityConverter x:Key="NullToVisibility" />
     <conv:NotConverter              x:Key="Not" />
+    <conv:CountToVisibilityConverter        x:Key="CountToVisibility" />
+    <conv:CountToInverseVisibilityConverter x:Key="CountToInverseVisibility" />
 
     <!-- App-wide brushes. MahApps theme provides most; these override defaults. -->
     <SolidColorBrush x:Key="DividerStrokeColorDefaultBrush"

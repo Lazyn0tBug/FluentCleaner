@@ -35,3 +35,24 @@ public class NotConverter : IValueConverter
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
         value is bool b ? !b : DependencyProperty.UnsetValue;
 }
+
+/// <summary>Converts an int (Count) to Visible when &gt; 0, Collapsed otherwise.
+/// Used by CustomPage to toggle the empty-state vs card-grid panels.</summary>
+public class CountToVisibilityConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+        value is int n && n > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+}
+
+/// <summary>Inverse of CountToVisibilityConverter — Visible when count is 0.</summary>
+public class CountToInverseVisibilityConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+        value is int n && n == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+}

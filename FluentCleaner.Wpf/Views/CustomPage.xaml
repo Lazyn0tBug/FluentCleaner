@@ -5,19 +5,23 @@
              xmlns:vm="clr-namespace:FluentCleaner.ViewModels"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-             mc:Ignorable="d">
+             mc:Ignorable="d"
+             d:DataContext="{d:DesignInstance Type=vm:CustomPageViewModel}">
 
     <!--
-        Custom Cleaners page. WPF substitutes:
-          ListView + ItemsWrapGrid    -> ItemsControl + WrapPanel
-          Button.Flyout + MenuFlyout  -> Button + ContextMenu
-          ContentDialog (delete confirm) -> MessageBox
-          ToggleSwitch (per card)     -> CheckBox
-          ContentDialog (NewCleanerDialog) -> NewCleanerDialog.Show() returning bool
+        Custom Cleaners page. Module 5: the [..] dropdown menu is driven
+        entirely from the per-row CustomEntryVm.Actions collection
+        (PageActionMenuItemStyle in AppResources.xaml renders each as
+        a MenuItem). All business decisions (which actions, in which
+        order) live in the VM; this View only declares the layout.
 
-        Card visual style: same SettingsCardBorder concept, sized for cards
-        (220x160 to mirror the WinUI ItemsWrapGrid ItemWidth/ItemHeight).
+        Other Modules applied here:
+          Module 2 — Delete confirm MessageBox -> IDialogService (VM)
+          Module 7 — Process.Start(open folder) and PowerShell pipe
+                     -> VM commands
+          Module 8 — IPageActions (BuildActions) -> VM
     -->
+
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -28,7 +32,7 @@
         <Grid Grid.Row="0" Margin="32,26,32,8">
             <StackPanel VerticalAlignment="Center">
                 <TextBlock Text="{loc:Loc CustomTitle}" FontSize="20" FontWeight="SemiBold" />
-                <TextBlock x:Name="lblStatus" FontSize="11"
+                <TextBlock Text="{Binding StatusText}" FontSize="11"
                            Foreground="{DynamicResource MahApps.Brushes.Gray}" />
             </StackPanel>
         </Grid>
@@ -36,6 +40,7 @@
         <!-- empty state -->
         <StackPanel x:Name="panelEmpty" Grid.Row="1"
                     VerticalAlignment="Center" HorizontalAlignment="Center"
+                    Visibility="{Binding Entries.Count, Converter={StaticResource CountToInverseVisibility}}"
                     Opacity="0.45">
             <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8F4;"
                        FontSize="36" HorizontalAlignment="Center" />
@@ -47,11 +52,12 @@
         </StackPanel>
 
         <!-- card grid -->
-        <Grid x:Name="panelList" Grid.Row="1" Visibility="Collapsed">
-            <ItemsControl x:Name="listCustom" Padding="12,0,12,80">
+        <Grid x:Name="panelList" Grid.Row="1"
+              Visibility="{Binding Entries.Count, Converter={StaticResource CountToVisibility}}">
+            <ItemsControl x:Name="listCustom" Padding="12,0,12,80"
+                          ItemsSource="{Binding Entries}">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>
-                        <!-- WrapPanel is native WPF; no NuGet needed -->
                         <WrapPanel Orientation="Horizontal" />
                     </ItemsPanelTemplate>
                 </ItemsControl.ItemsPanel>
@@ -69,7 +75,7 @@
                                     <RowDefinition Height="Auto" />
                                 </Grid.RowDefinitions>
 
-                                <!-- Header: name + ··· menu -->
+                                <!-- Header: name + [..] menu -->
                                 <Grid Grid.Row="0">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
@@ -85,12 +91,15 @@
                                             FontFamily="Segoe MDL2 Assets"
                                             FontSize="13"
                                             Padding="6,2"
-                                            Click="More_Click"
-                                            Tag="{Binding}" />
-
-                                    <!-- ContextMenu replaces WinUI MenuFlyout.
-                                         Items built in code-behind so we can
-                                         set Tag dynamically. -->
+                                            Tag="{Binding}">
+                                        <Button.ContextMenu>
+                                            <!-- Module 5: dropdown menu built declaratively
+                                                 from VM Actions. PageActionMenuItemStyle
+                                                 (AppResources.xaml) renders each item. -->
+                                            <ContextMenu ItemsSource="{Binding Actions}"
+                                                          ItemContainerStyle="{StaticResource PageActionMenuItemStyle}" />
+                                        </Button.ContextMenu>
+                                    </Button>
                                 </Grid>
 
                                 <!-- Middle: description (scripts) or status (INI) -->
@@ -118,7 +127,9 @@
                                         HorizontalAlignment="Center"
                                         Padding="24,4"
                                         Style="{StaticResource MahApps.Styles.Button.Square.Accent}"
-                                        Click="RunScript_Click"
+                                        Command="{Binding DataContext.RunScriptCommand,
+                                                      RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                        CommandParameter="{Binding}"
                                         Visibility="{Binding ScriptVisibility}"
                                         ToolTip="{loc:Loc BtnRunScript}" />
                                 <CheckBox Grid.Row="2"
@@ -132,13 +143,13 @@
                 </ItemsControl.ItemTemplate>
             </ItemsControl>
 
-            <!-- floating action button -->
+            <!-- floating action button (+ New) -->
             <Button Content="+ New"
                     HorizontalAlignment="Right" VerticalAlignment="Bottom"
                     Style="{StaticResource MahApps.Styles.Button.Square.Accent}"
                     Margin="0,0,32,16"
                     Padding="16,8"
-                    Click="BtnNew_Click" />
+                    Command="{Binding NewCommand}" />
         </Grid>
     </Grid>
 </UserControl>
