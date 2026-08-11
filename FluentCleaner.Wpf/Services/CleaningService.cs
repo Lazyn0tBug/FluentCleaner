@@ -23,7 +23,7 @@ namespace FluentCleaner.Services;
    uses direct OS APIs; switching it to IPathLister + IEntryStatistics is
    a bigger change that's deferred because the APIs are async and
    Analyze is currently sync. */
-public class CleaningService
+public class CleaningService : ICleaningService
 {
     private readonly PathExpander _expander = new();
 
@@ -80,6 +80,24 @@ public class CleaningService
         _pathLister       = pathLister;
         _whitelist        = whitelist;
     }
+
+    // Round 5.3 forward-compat: ctor overload with IAppSettingsProvider so
+    // BuildExclusions can stop reading AppSettings.Instance. Today's
+    // default-ctor path keeps the global singleton for the existing 234
+    // tests — Round 5.4 actually deletes AppSettings.Instance callers.
+    public CleaningService(
+        IBatchRemover batchRemover,
+        IEmptyDirectoryPruner emptyDirPruner,
+        IEntryStatistics stats,
+        IPathLister pathLister,
+        IFolderWhitelist whitelist,
+        IAppSettingsProvider appSettings)
+        : this(batchRemover, emptyDirPruner, stats, pathLister, whitelist)
+    {
+        _appSettings = appSettings;
+    }
+
+    private IAppSettingsProvider? _appSettings;
 
     // --- Public api --------------------------------------------------
     // Round 3.2-followup: Analyze is now genuinely async via IPathLister

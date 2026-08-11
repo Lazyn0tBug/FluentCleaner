@@ -165,24 +165,115 @@ refactor with a concrete consumer.
 - ❌ `FluentCleanerBootstrapper` — only useful when we consume those abstractions
 - ❌ `Microsoft.Extensions.Hosting` — overkill for a single-Window app
 
-## Migration status (after this commit — Option A)
+## Migration status (after Round 5.2 commit)
 
 | Layer | Status |
 |---|---|
 | FileSystem (Round 1) | ✅ |
 | Data layer (Round 2) | ✅ |
-| **CleaningService uses FileSystem (Round 3)** | ✅ |
+| CleaningService uses FileSystem (Round 3) | ✅ |
 | Scanning layer (Round 4) | ✅ |
-| **IAppSettingsProvider (Round 5 — Option A)** | ✅ (this commit) |
-| Full DI + OperationsHost (Round 5 — Option B/C) | 🟡 deferred |
+| **IAppSettingsProvider (Round 5.1)** | ✅ |
+| **DI container + composition root (Round 5.2 — this commit)** | ✅ |
+| VM constructor injection (Round 5.3) | 🟡 |
+| Remove AppSettings.Instance (Round 5.4) | 🟡 |
+
+---
+
+## Round 5.2 — Design decisions (locked before implementation)
+
+### DI container
+
+**Package**: `Microsoft.Extensions.DependencyInjection` 9.0.x (net9.0-windows compatible, latest stable).
+
+### Service lifetime — all Singleton
+
+Rationale: WPF app lifetime is one process; no per-request scope needed.
+
+| Service | Lifetime | Reason |
+|---|---|---|
+| `AppSettings` | Singleton | Existing singleton — no change |
+| `IAppSettingsProvider → AppSettingsProvider` | Singleton | Wraps the AppSettings singleton |
+| `IBrowserDetectionService → BrowserDetectionService` | Singleton | Stateless, reads Win32 only |
+| `IDialogService → MessageBoxDialogService` | Singleton | UI-coupled, app-lifetime |
+| `IBatchRemover → RobocopyBatchRemover` | Singleton | Stateless |
+| `IEmptyDirectoryPruner → Win32DeletePruner` | Singleton | Stateless |
+| `IEntryStatistics → FileSystemEntryStatistics` | Singleton | Stateless wrapper |
+| `IPathLister → FileSystemPathLister` | Singleton | Stateless |
+| `IFolderWhitelist → BuiltInSystemWhitelist` | Singleton | Loads JSON once |
+| `CleaningService` (concrete) | Singleton | No per-request state |
+| **`ICleaningService` interface — NEW** | Singleton | Follow WinForms convention; lets VMs inject abstraction instead of concrete |
+
+### `ICleaningService` interface — extract from `CleaningService`
+
+`CleaningService` already has all methods (`AnalyzeAsync`, `CleanAsync`). Extract interface so:
+- VMs depend on abstraction (testable with fakes)
+- `CleaningService` implements `ICleaningService`
+- DI registers `CleaningService → ICleaningService` as Singleton
+
+### View / VM injection — WPF constraint
+
+WPF XAML pages typically require parameterless ctors (`x:Class` reflection).
+We use a **service-locator compromise**:
+- `App.Services` static property exposes the root `IServiceProvider`
+- Views take `IServiceProvider` ctor parameter (XAML-free path; we'll New them by hand from `App.Services`)
+- VMs resolve deps via `App.Services.GetRequiredService<T>()`
+
+This is anti-pattern in pure-DI apps but **acceptable here** because WPF XAML forces a no-arg ctor on `Page`/`UserControl`/`Window`.
+
+Alternative considered: Microsoft.Extensions.Hosting's `IHost`-based VM factory — overkill for a single-Window app.
+
+### MainWindow change
+
+```csharp
+// Before
+public MainWindow() { InitializeComponent(); DataContext = ShellWindow; Loaded += ... }
+
+// After
+public MainWindow() : this(App.Services) { }
+public MainWindow(IServiceProvider sp) {
+    InitializeComponent();
+    var settings = sp.GetRequiredService<IAppSettingsProvider>().Settings;
+    var cleaning = sp.GetRequiredService<ICleaningService>();
+    ShellWindow = new CleanerPage(settings, cleaning, /* ... */);
+    DataContext = ShellWindow;
+    Loaded += ...;
+}
+```
+
+### Existing tests — backward compatibility
+
+234 existing tests use `new CleaningService(...)` default or parameterized ctors. Adding the new `ICleaningService` interface + a 6-arg overload does **not** break them. The default ctor stays; DI uses the parameterized ctor.
+
+---
+
+## File changes
+
+| File | Change |
+|---|---|
+| `FluentCleaner.Wpf.csproj` | Add `<PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="9.0.*" />` |
+| `FluentCleaner.Wpf/Services/ICleaningService.cs` | NEW — extract interface from `CleaningService` |
+| `FluentCleaner.Wpf/Services/CleaningService.cs` | Add `: ICleaningService` to class declaration; add 6-arg ctor overload |
+| `FluentCleaner.Wpf/App.xaml.cs` | Build `ServiceProvider` in `OnStartup`; expose `App.Services` static |
+| `FluentCleaner.Wpf/MainWindow.xaml.cs` | Add `(IServiceProvider sp)` ctor; resolve services; chain to default ctor |
+| `FluentCleaner.Wpf/ViewModels/SettingsPageViewModel.cs` | Add `IAppSettingsProvider` ctor parameter |
+| `tests/FluentCleaner.Wpf.Tests/` | Update ctor signatures; add DI graph smoke test |
 
 ---
 
 ## Verification
 
 - `dotnet build` → 0 errors
-- `dotnet test` → 231 Core + WPF, all passing
-- Pre-existing `AppSettingsFixture` tests can be simplified to use
-  the fake `IAppSettingsProvider` directly
-- No behavior change in production — same JSON files, same load semantics,
-  just an extra interface in front of the existing singleton
+- `dotnet test` → 234 Core + WPF, all passing
+- DI graph smoke test verifies all 9 interfaces resolve and lifetimes match
+- No behavior change — same `CleaningService` operations, same JSON files
+
+---
+
+## Out of scope
+
+- � `Microsoft.Extensions.Hosting` — overkill for single-Window app
+- ❌ `OperationsHost` from WinForms — we don't need its IAnalysisStore/IDeleteJournal orchestration
+- ❌ Async-lifetime scopes — WPF app has one UI thread, one scope is enough
+- ❌ Removing `AppSettings.Instance` — Round 5.4
+- ❌ VM constructor injection — Round 5.3

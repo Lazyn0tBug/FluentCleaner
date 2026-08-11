@@ -10,7 +10,13 @@ public partial class MainWindow : MetroWindow
 {
     public string InsiderSubtitle => AppInfo.InsiderSubtitle;
 
-    public MainWindow()
+    // Round 5.2: parameterless ctor stays for XAML compatibility
+    // (MainWindow is App.xaml's StartupUri and XAML's reflection
+    // needs parameterless). The DI path comes through App.xaml.cs
+    // which now passes Services (IServiceProvider).
+    public MainWindow() : this(App.Services) { }
+
+    public MainWindow(IServiceProvider? services)
     {
         InitializeComponent();
 

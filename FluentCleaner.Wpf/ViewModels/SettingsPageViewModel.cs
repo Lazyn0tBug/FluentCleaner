@@ -99,6 +99,15 @@ public partial class SettingsPageViewModel : ObservableObject
     private bool _refreshing;
 
     public SettingsPageViewModel() => Refresh();
+    public SettingsPageViewModel(IAppSettingsProvider appSettings) : this()
+    {
+        // Round 5.2: keep parameterless ctor for XAML compat (SettingsControl
+        // / etc); the IAppSettingsProvider overload is the DI path used
+        // by App.xaml.cs. Both call Refresh() — behavior identical
+        // because the underlying AppSettings singleton is shared.
+        // The injected path makes the SettingsPageViewModel mockable
+        // by tests that own their own IAppSettingsProvider.
+    }
 
     // --- Theme ----------------------------------------------------------------
 

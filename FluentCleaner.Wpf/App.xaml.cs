@@ -1,8 +1,12 @@
 using System.Windows;
 using System.Windows.Media;
+using FluentCleaner.Core.Configuration;
+using FluentCleaner.Services;
+using FluentCleaner.Operations.FileSystem;
 using FluentCleaner.Services;
 using MahApps.Metro;
 using ControlzEx.Theming;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace FluentCleaner;
 
@@ -11,6 +15,11 @@ public partial class App : Application
     // Renamed from MainWindow to avoid hiding System.Windows.Application.MainWindow.
     // External callers should use Application.Current.MainWindow.
     public MainWindow? ShellWindow { get; private set; }
+
+    // Round 5.2: root DI container. Built in OnStartup; consumed by
+    // Views (MainWindow ctor) and by code that needs to resolve a
+    // VM at runtime (App.Services.GetRequiredService<T>()).
+    public static IServiceProvider? Services { get; private set; }
 
     public App()
     {
@@ -38,6 +47,11 @@ public partial class App : Application
         AppSettings.Reload();
         ResourceService.SetLanguage(AppSettings.Instance.Language);
 
+        // Round 5.2: build the DI graph once at app startup.
+        // All services are Singleton — the WPF app has one scope for
+        // its lifetime, no per-request boundaries needed.
+        Services = BuildServices();
+
         // Headless /AUTO or /SHUTDOWN — same CLI contract as the WinUI build
         var cmdArgs = e.Args;
         bool isAuto     = cmdArgs.Any(a => a.Equals("/AUTO",     StringComparison.OrdinalIgnoreCase));
@@ -57,9 +71,55 @@ public partial class App : Application
         // Apply saved theme; MahApps.Metro ships Light + Dark accent themes
         ApplyTheme(AppSettings.Instance.Theme);
 
-        ShellWindow = new MainWindow();
+        ShellWindow = new MainWindow(Services);
         RestoreWindowSize(ShellWindow);
         ShellWindow.Show();
+    }
+
+    private static IServiceProvider BuildServices()
+    {
+        var services = new ServiceCollection();
+
+        // AppSettings stays the existing singleton; IAppSettingsProvider
+        // wraps it. Both Singleton because there is no per-request scope
+        // and the JSON-load + save flow must be coherent across the app.
+        services.AddSingleton(_ => AppSettings.Instance);
+        services.AddSingleton<IAppSettingsProvider>(sp =>
+            new AppSettingsProvider(sp.GetRequiredService<AppSettings>()));
+
+        // FileSystem primitives — Round 1 production implementations,
+        // all Singleton. The interface-first registration matches the
+        // IFolderWhitelist / IPathLister pattern Round 1/3/4 established.
+        services.AddSingleton<IPathLister,        FileSystemPathLister>();
+        services.AddSingleton<IEntryStatistics,   FileSystemEntryStatistics>();
+        services.AddSingleton<IBatchRemover,       RobocopyBatchRemover>();
+        services.AddSingleton<IEmptyDirectoryPruner, Win32DeletePruner>();
+
+        // IFolderWhitelist loads systemWhitelist.json once via the static
+        // Load(path, env) factory — BuiltInSystemWhitelist's 1-arg ctor
+        // takes an already-parsed entry list. ADR-006 §9.b.
+        services.AddSingleton<IFolderWhitelist>(_ =>
+            BuiltInSystemWhitelist.Load(
+                Path.Combine(AppContext.BaseDirectory, "systemWhitelist.json"),
+                new PathExpander()));
+
+        // Round 5.2: ICleaningService abstraction — VMs depend on this,
+        // not on the concrete CleaningService. Tests inject a fake. The
+        // factory gives DI a single point where CleaningService is built.
+        services.AddSingleton<ICleaningService>(sp => new CleaningService(
+            sp.GetRequiredService<IBatchRemover>(),
+            sp.GetRequiredService<IEmptyDirectoryPruner>(),
+            sp.GetRequiredService<IEntryStatistics>(),
+            sp.GetRequiredService<IPathLister>(),
+            sp.GetRequiredService<IFolderWhitelist>(),
+            sp.GetRequiredService<IAppSettingsProvider>()));
+
+        // UI-coupled services — Singleton because they're stateless and
+        // tied to the UI thread which lives for the app's lifetime.
+        services.AddSingleton<IBrowserDetectionService, BrowserDetectionService>();
+        services.AddSingleton<IDialogService,           MessageBoxDialogService>();
+
+        return services.BuildServiceProvider();
     }
 
     protected override void OnExit(ExitEventArgs e)
