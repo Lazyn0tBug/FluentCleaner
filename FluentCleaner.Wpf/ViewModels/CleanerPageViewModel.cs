@@ -15,22 +15,51 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
     // --- Services & fields --------------------------------------------------
     private readonly Winapp2Parser      _parser        = new();
     private readonly DetectionService  _detection     = new();
-    private readonly CleaningService   _cleaner       = new();
     private readonly CustomEntryService _customService = new();
+
+    // Round 5.3: CleaningService is consumed through the ICleaningService
+    // interface so DI can supply a fully-composed implementation. The
+    // parameterless ctor below builds a default for tests + the legacy
+    // XAML-reflection path.
+    private readonly ICleaningService   _cleaner;
 
     // Module 6: pre-flight checks now live inside RunCleanerAsync.
     // Constructors default to the production services; tests pass stubs.
     private readonly IBrowserDetectionService _browserDetection;
     private readonly IDialogService            _dialog;
 
+    // Held for Round 5.4 (which replaces AppSettings.Instance reads in
+    // this VM with _appSettings.Settings.X). Captured now so the DI
+    // ctor's contract matches the registration.
+    private readonly IAppSettingsProvider _appSettings;
+
+    // Round 5.3: 4-arg DI ctor — App.xaml.cs registers this exact
+    // signature so the CleanerPage resolves a VM whose dependencies
+    // are all wired through the composition root. Existing 2-arg ctor
+    // stays for the 234-test suite (tests still new up the VM by hand).
+    public CleanerPageViewModel(
+        IAppSettingsProvider appSettings,
+        ICleaningService cleaner,
+        IBrowserDetectionService browserDetection,
+        IDialogService dialog)
+    {
+        _appSettings      = appSettings;
+        _cleaner          = cleaner;
+        _browserDetection = browserDetection;
+        _dialog           = dialog;
+    }
+
     public CleanerPageViewModel()
-        : this(new BrowserDetectionService(), new MessageBoxDialogService()) { }
+        : this(new AppSettingsProvider(AppSettings.Instance),
+               new CleaningService(),
+               new BrowserDetectionService(),
+               new MessageBoxDialogService()) { }
 
     public CleanerPageViewModel(IBrowserDetectionService browserDetection, IDialogService dialog)
-    {
-        _browserDetection = browserDetection;
-        _dialog            = dialog;
-    }
+        : this(new AppSettingsProvider(AppSettings.Instance),
+               new CleaningService(),
+               browserDetection,
+               dialog) { }
 
     private readonly List<ScanResult> _lastScan = [];       // hand-off between "Analyze" and "Clean"
     private List<CleanerEntry> _loadedEntries    = [];      // installed main-DB entries + all enabled custom entries (custom skips IsInstalled)
@@ -174,7 +203,7 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
 
     private void AddGlobalExclusionCore(string rule, string status)
     {
-        var settings = AppSettings.Instance;
+        var settings = _appSettings.Settings;
         if (settings.GlobalExclusions.Contains(rule, StringComparer.OrdinalIgnoreCase)) return;
 
         settings.GlobalExclusions.Add(rule);
@@ -224,6 +253,18 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
     }
 
     // --- Load ---------------------------------------------------------------
+    // Round 5.5: moved out of CleanerPage.xaml.cs. The Page used to call
+    // AppSettings.Instance.ResolveDatabasePaths() directly; now it asks
+    // the VM. The VM reads through _appSettings.Settings (testable) and
+    // falls back to the bundled Winapp2.ini when no databases resolve.
+    public IReadOnlyList<string> GetDatabasePaths()
+    {
+        var paths = _appSettings.Settings.ResolveDatabasePaths().ToList();
+        if (paths.Count == 0)
+            paths.Add(Path.Combine(AppContext.BaseDirectory, "Winapp2.ini"));
+        return paths;
+    }
+
     // Parse Winapp2, keep only installed apps, then build the left pane from that.
     [RelayCommand(CanExecute = nameof(CanRefresh))]
     private async Task RefreshAsync() => await LoadWinapp2Async(_lastPaths);  // reloads from disk
@@ -398,12 +439,12 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
         }
 
         // Log the clean run in HISTORY so the user can track their junk growth over time if they want
-        if (AppSettings.Instance.CleanHistoryEnabled && freedBytes > 0)
+        if (_appSettings.Settings.CleanHistoryEnabled && freedBytes > 0)
         {
-            var history = AppSettings.Instance.CleanHistory;
+            var history = _appSettings.Settings.CleanHistory;
             history.Add(new CleanHistoryEntry(DateTime.Now, freedBytes, removed));
             while (history.Count > 50) history.RemoveAt(0);             // cap at 50; oldest out
-            AppSettings.Instance.Save();
+            _appSettings.Settings.Save();
         }
 
         // After the clean run, if the user configured any post-clean commands
@@ -413,12 +454,12 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
     // --- Post-clean tasks -----------------------------------------------------
 
     // Splits the free-text command box and runs each line via cmd so pipes work
-    private static async Task RunPostCleanTasksAsync()
+    private async Task RunPostCleanTasksAsync()
     {
-        if (!AppSettings.Instance.PostCleanEnabled)
+        if (!_appSettings.Settings.PostCleanEnabled)
             return;
 
-        var lines = AppSettings.Instance.PostCleanCommands
+        var lines = _appSettings.Settings.PostCleanCommands
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
         if (lines.Length == 0)
@@ -643,7 +684,7 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
             .OrderBy(g => g.Key.Order)
             .ThenBy(g => g.Key.Name, StringComparer.OrdinalIgnoreCase);
 
-        var saved = AppSettings.Instance.SelectedEntries;
+        var saved = _appSettings.Settings.SelectedEntries;
 
         foreach (var group in groups)
         {
@@ -848,12 +889,12 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
     private void SaveSelection()
     {
         if (_suppressSave) return;
-        AppSettings.Instance.SelectedEntries = Categories
+        _appSettings.Settings.SelectedEntries = Categories
             .SelectMany(c => c.Entries)
             .Where(e => e.IsSelected)
             .Select(e => e.Name)
             .ToHashSet();
-        AppSettings.Instance.Save();
+        _appSettings.Settings.Save();
     }
 
     // Single-entry save, in think this is the only correct way to persist a checkbox toggle
@@ -868,15 +909,15 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
 
         //No custom selection saved yet >> seed from Winapp2 defaults so the first
         //manual toggle doesn't wipe every entry that was on by default
-        var selected = AppSettings.Instance.SelectedEntries.Count > 0
-            ? AppSettings.Instance.SelectedEntries.ToHashSet(StringComparer.OrdinalIgnoreCase)
+        var selected = _appSettings.Settings.SelectedEntries.Count > 0
+            ? _appSettings.Settings.SelectedEntries.ToHashSet(StringComparer.OrdinalIgnoreCase)
             : _loadedEntries.Where(e => e.Default).Select(e => e.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         if (entry.IsSelected) selected.Add(entry.Name);
         else                  selected.Remove(entry.Name);
 
-        AppSettings.Instance.SelectedEntries = selected;
-        AppSettings.Instance.Save();
+        _appSettings.Settings.SelectedEntries = selected;
+        _appSettings.Settings.Save();
     }
 }
 

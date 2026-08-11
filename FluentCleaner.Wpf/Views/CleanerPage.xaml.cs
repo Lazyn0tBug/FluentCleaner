@@ -10,7 +10,9 @@ namespace FluentCleaner.Views;
 
 public partial class CleanerPage : UserControl, ISearchablePage, IPageActions
 {
-    public CleanerPageViewModel ViewModel { get; } = new();
+    // Round 5.3: ViewModel is set in the (Bootstrap) ctor. Auto-property
+    // without initializer because the constructor decides the source.
+    public CleanerPageViewModel ViewModel { get; } = null!;
 
     // Module 1 + 2: process-name lookup and MessageBox wrapping moved out
     // of the View (BrowserDetectionService / MessageBoxDialogService).
@@ -20,8 +22,17 @@ public partial class CleanerPage : UserControl, ISearchablePage, IPageActions
 
     private bool _loaded;
 
+    // Round 5.3: parameterless ctor stays for XAML reflection. It
+    // delegates to the (Bootstrap) ctor via Bootstrap.Current — the
+    // typed service-locator façade that App.OnStartup wires during
+    // DI setup. Throws if called before App.OnStartup (i.e. outside
+    // the production startup path).
     public CleanerPage()
+        : this(Bootstrap.GetOrThrow()) { }
+
+    public CleanerPage(Bootstrap boot)
     {
+        ViewModel = boot.GetRequiredService<CleanerPageViewModel>();
         InitializeComponent();
         DataContext = ViewModel;
 
@@ -43,10 +54,16 @@ public partial class CleanerPage : UserControl, ISearchablePage, IPageActions
             if (_loaded) return;
             _loaded = true;
 
+            // Round 5.5: database path resolution moved into the VM
+            // (CleanerPageViewModel.GetDatabasePaths). The Page just
+            // asks for them — settings come from the VM's
+            // IAppSettingsProvider, not AppSettings.Instance directly.
+            // AppSettings.Reload() is still called here to ensure
+            // we re-read the JSON file before the VM resolves paths;
+            // the VM's _appSettings.Settings reference sees the
+            // in-place mutation.
             AppSettings.Reload();
-            var paths = AppSettings.Instance.ResolveDatabasePaths().ToList();
-            if (paths.Count == 0) paths.Add(Path.Combine(AppContext.BaseDirectory, "Winapp2.ini"));
-            await ViewModel.LoadWinapp2Async(paths);
+            await ViewModel.LoadWinapp2Async([.. ViewModel.GetDatabasePaths()]);
         };
     }
 

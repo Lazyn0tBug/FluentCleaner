@@ -8,11 +8,19 @@ namespace FluentCleaner.Views;
 
 public partial class SettingsPage : UserControl, IPageActions
 {
-    public SettingsPageViewModel ViewModel { get; } = new();
+    // Round 5.3: ViewModel is set in the (Bootstrap) ctor.
+    public SettingsPageViewModel ViewModel { get; } = null!;
     public string AppVersion => AppInfo.DisplayVersion;
 
+    // Round 5.3: parameterless ctor stays for XAML reflection; the
+    // (Bootstrap) ctor is what MainWindow uses so the VM is resolved
+    // through the typed service-locator façade.
     public SettingsPage()
+        : this(Bootstrap.GetOrThrow()) { }
+
+    public SettingsPage(Bootstrap boot)
     {
+        ViewModel = boot.GetRequiredService<SettingsPageViewModel>();
         InitializeComponent();
         DataContext = ViewModel;
 

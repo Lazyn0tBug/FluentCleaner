@@ -17,6 +17,12 @@ public record LanguageOption(string Code, string Name);
 
 public partial class SettingsPageViewModel : ObservableObject
 {
+    // Round 5.4: IAppSettingsProvider is the single source of settings.
+    // The parameterless ctor wires up a default provider over
+    // AppSettings.Instance, so test code that `new`s the VM still works
+    // (and the test fixture controls AppSettings.Instance state as
+    // before). DI resolves the VM with a production provider.
+    private readonly IAppSettingsProvider _appSettings;
     private const string Winapp2Url  = "https://raw.githubusercontent.com/builtbybel/FluentCleaner/master/Winapp2.ini";
     private const string Winapp3Url  = "https://raw.githubusercontent.com/MoscaDotTo/Winapp2/master/Winapp3/Winapp3.ini";
     private const string WinappxUrl  = "https://raw.githubusercontent.com/builtbybel/FluentCleaner/master/Winappx.ini";
@@ -98,8 +104,14 @@ public partial class SettingsPageViewModel : ObservableObject
 
     private bool _refreshing;
 
-    public SettingsPageViewModel() => Refresh();
-    public SettingsPageViewModel(IAppSettingsProvider appSettings) : this()
+    // Round 5.4: parameterless ctor delegates through the DI ctor with a
+    // default provider over _appSettings.Settings. This keeps the
+    // existing test path (`new SettingsPageViewModel()`) working while
+    // every read in this VM goes through _appSettings.Settings.X.
+    public SettingsPageViewModel()
+        : this(new AppSettingsProvider(AppSettings.Instance)) { }
+
+    public SettingsPageViewModel(IAppSettingsProvider appSettings)
     {
         // Round 5.2: keep parameterless ctor for XAML compat (SettingsControl
         // / etc); the IAppSettingsProvider overload is the DI path used
@@ -107,6 +119,8 @@ public partial class SettingsPageViewModel : ObservableObject
         // because the underlying AppSettings singleton is shared.
         // The injected path makes the SettingsPageViewModel mockable
         // by tests that own their own IAppSettingsProvider.
+        _appSettings = appSettings;
+        Refresh();
     }
 
     // --- Theme ----------------------------------------------------------------
@@ -115,8 +129,8 @@ public partial class SettingsPageViewModel : ObservableObject
     {
         if (_refreshing) return;
         var theme = value switch { 1 => "Light", 2 => "Dark", _ => "" };
-        AppSettings.Instance.Theme = theme;
-        AppSettings.Instance.Save();
+        _appSettings.Settings.Theme = theme;
+        _appSettings.Settings.Save();
         (System.Windows.Application.Current as App)?.ApplyTheme(theme);
     }
 
@@ -125,8 +139,8 @@ public partial class SettingsPageViewModel : ObservableObject
     partial void OnSelectedLanguageChanged(LanguageOption? value)
     {
         if (_refreshing || value is null) return;
-        AppSettings.Instance.Language = value.Code;
-        AppSettings.Instance.Save();
+        _appSettings.Settings.Language = value.Code;
+        _appSettings.Settings.Save();
         ResourceService.SetLanguage(value.Code); // applies PrimaryLanguageOverride; code-side strings switch immediately
         // restart prompt is shown by SettingsPage code-behind via PropertyChanged
     }
@@ -141,7 +155,7 @@ public partial class SettingsPageViewModel : ObservableObject
         foreach (var code in ResourceService.GetAvailableLanguages())
             Languages.Add(new LanguageOption(code, NativeName(code)));
 
-        var current = AppSettings.Instance.Language ?? "";
+        var current = _appSettings.Settings.Language ?? "";
         SelectedLanguage = Languages.FirstOrDefault(l => l.Code == current) ?? Languages[0];
     }
 
@@ -163,16 +177,16 @@ public partial class SettingsPageViewModel : ObservableObject
     partial void OnEnableWinapp2Changed(bool value)
     {
         if (_refreshing) return;
-        AppSettings.Instance.EnableWinapp2 = value;
-        AppSettings.Instance.Save();
+        _appSettings.Settings.EnableWinapp2 = value;
+        _appSettings.Settings.Save();
         RefreshFileInfo();
     }
 
     partial void OnEnableWinapp3Changed(bool value)
     {
         if (_refreshing) return;
-        AppSettings.Instance.EnableWinapp3 = value;
-        AppSettings.Instance.Save();
+        _appSettings.Settings.EnableWinapp3 = value;
+        _appSettings.Settings.Save();
         StatusText = value && !File.Exists(Winapp3LocalPath)
             ? ResourceService.Get("St_Winapp3NotDownloaded")
             : "";
@@ -182,8 +196,8 @@ public partial class SettingsPageViewModel : ObservableObject
     partial void OnEnableWinappxChanged(bool value)
     {
         if (_refreshing) return;
-        AppSettings.Instance.EnableWinappx = value;
-        AppSettings.Instance.Save();
+        _appSettings.Settings.EnableWinappx = value;
+        _appSettings.Settings.Save();
         StatusText = value && !File.Exists(WinappxLocalPath)
             ? ResourceService.Get("St_WinappxNotDownloaded")
             : "";
@@ -203,22 +217,22 @@ public partial class SettingsPageViewModel : ObservableObject
     partial void OnPostCleanEnabledChanged(bool value)
     {
         if (_refreshing) return;
-        AppSettings.Instance.PostCleanEnabled = value;
-        AppSettings.Instance.Save();
+        _appSettings.Settings.PostCleanEnabled = value;
+        _appSettings.Settings.Save();
     }
 
     partial void OnPostCleanCommandsChanged(string value)
     {
         if (_refreshing) return;
-        AppSettings.Instance.PostCleanCommands = value;
-        AppSettings.Instance.Save();
+        _appSettings.Settings.PostCleanCommands = value;
+        _appSettings.Settings.Save();
     }
 
     partial void OnCleanHistoryEnabledChanged(bool value)
     {
         if (_refreshing) return;
-        AppSettings.Instance.CleanHistoryEnabled = value;
-        AppSettings.Instance.Save();
+        _appSettings.Settings.CleanHistoryEnabled = value;
+        _appSettings.Settings.Save();
     }
 
     // --- Global exclusions -------------------------------------------------------
@@ -226,18 +240,18 @@ public partial class SettingsPageViewModel : ObservableObject
     partial void OnGlobalExclusionsEnabledChanged(bool value)
     {
         if (_refreshing) return;
-        AppSettings.Instance.GlobalExclusionsEnabled = value;
-        AppSettings.Instance.Save();
+        _appSettings.Settings.GlobalExclusionsEnabled = value;
+        _appSettings.Settings.Save();
     }
 
     partial void OnGlobalExclusionsTextChanged(string value)
     {
         if (_refreshing) return;
-        AppSettings.Instance.GlobalExclusions = value
+        _appSettings.Settings.GlobalExclusions = value
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(l => l.Contains('|') ? l : $"PATH|{l}")    // bare paths become PATH exclusions
             .ToList();
-        AppSettings.Instance.Save();
+        _appSettings.Settings.Save();
     }
 
     // --- Junk Growth Tracker / Clean History -------------------------------------------------------------
@@ -245,14 +259,14 @@ public partial class SettingsPageViewModel : ObservableObject
     [RelayCommand]
     private void ClearHistory()
     {
-        AppSettings.Instance.CleanHistory.Clear();
-        AppSettings.Instance.Save();
+        _appSettings.Settings.CleanHistory.Clear();
+        _appSettings.Settings.Save();
         BuildHistoryRows();
     }
 
     private void BuildHistoryRows()
     {
-        var history = AppSettings.Instance.CleanHistory;
+        var history = _appSettings.Settings.CleanHistory;
         HistoryRows.Clear();
 
         if (history.Count == 0)
@@ -284,7 +298,7 @@ public partial class SettingsPageViewModel : ObservableObject
     public void Refresh()
     {
         AppSettings.Reload();
-        var s = AppSettings.Instance;
+        var s = _appSettings.Settings;
 
         _refreshing = true;
 
@@ -319,16 +333,16 @@ public partial class SettingsPageViewModel : ObservableObject
         var path = CustomPath.Trim();
         if (string.IsNullOrEmpty(path))
         {
-            AppSettings.Instance.CustomWinapp2Path = null;
-            AppSettings.Instance.Save();
+            _appSettings.Settings.CustomWinapp2Path = null;
+            _appSettings.Settings.Save();
             IsCustomSource = false;
             StatusText = "";
             return;
         }
         if (!File.Exists(path)) { StatusText = ResourceService.Fmt("St_FileNotFound", path); return; }
 
-        AppSettings.Instance.CustomWinapp2Path = path;
-        AppSettings.Instance.Save();
+        _appSettings.Settings.CustomWinapp2Path = path;
+        _appSettings.Settings.Save();
         IsCustomSource = true;
         StatusText = ResourceService.Get("St_CustomPathSaved");
         RefreshFileInfo();
@@ -338,8 +352,8 @@ public partial class SettingsPageViewModel : ObservableObject
     private void RemoveCustomPath()
     {
         CustomPath = "";
-        AppSettings.Instance.CustomWinapp2Path = null;
-        AppSettings.Instance.Save();
+        _appSettings.Settings.CustomWinapp2Path = null;
+        _appSettings.Settings.Save();
         IsCustomSource = false;
         StatusText = "";
         RefreshFileInfo();
@@ -359,8 +373,8 @@ public partial class SettingsPageViewModel : ObservableObject
     {
         if (await DownloadFileAsync(Winapp3Url, Winapp3LocalPath, "Winapp3"))
         {
-            AppSettings.Instance.EnableWinapp3 = true;
-            AppSettings.Instance.Save();
+            _appSettings.Settings.EnableWinapp3 = true;
+            _appSettings.Settings.Save();
             Refresh();
         }
     }
@@ -370,8 +384,8 @@ public partial class SettingsPageViewModel : ObservableObject
     {
         if (await DownloadFileAsync(WinappxUrl, WinappxLocalPath, "Winappx"))
         {
-            AppSettings.Instance.EnableWinappx = true;
-            AppSettings.Instance.Save();
+            _appSettings.Settings.EnableWinappx = true;
+            _appSettings.Settings.Save();
             Refresh();
         }
     }
@@ -487,7 +501,7 @@ public partial class SettingsPageViewModel : ObservableObject
         for (var h = 0;  h < 24; h++) SchedulerHourItems.Add(h.ToString("D2"));
         for (var m = 0;  m < 12; m++) SchedulerMinuteItems.Add((m * 5).ToString("D2"));
 
-        var settings = AppSettings.Instance;
+        var settings = _appSettings.Settings;
         SchedulerFrequency = settings.ModernSchedulerFrequency switch
         {
             "Weekly" => 1,
@@ -522,7 +536,7 @@ public partial class SettingsPageViewModel : ObservableObject
         _schedulerBusy = true;
         SchedulerResultText = ResourceService.Get("Scheduler_Applying");
 
-        var settings = AppSettings.Instance;
+        var settings = _appSettings.Settings;
         settings.ModernSchedulerFrequency = SchedulerFrequency switch
         {
             1 => "Weekly",
@@ -593,11 +607,11 @@ public partial class SettingsPageViewModel : ObservableObject
     // Called by the View's Loaded after wiring up the three key fields.
     public void LoadAiSettings()
     {
-        _groqKey       = AppSettings.Instance.GroqApiKey     ?? "";
-        _openAiKey     = AppSettings.Instance.OpenAiApiKey    ?? "";
-        _anthropicKey  = AppSettings.Instance.AnthropicApiKey ?? "";
-        _currentProvider = AppSettings.Instance.AiProvider is "OpenAI" or "Anthropic"
-            ? AppSettings.Instance.AiProvider
+        _groqKey       = _appSettings.Settings.GroqApiKey     ?? "";
+        _openAiKey     = _appSettings.Settings.OpenAiApiKey    ?? "";
+        _anthropicKey  = _appSettings.Settings.AnthropicApiKey ?? "";
+        _currentProvider = _appSettings.Settings.AiProvider is "OpenAI" or "Anthropic"
+            ? _appSettings.Settings.AiProvider
             : "Groq";
         OnPropertyChanged(nameof(SelectedAiProvider));
         AiTestResult = "";
@@ -620,7 +634,7 @@ public partial class SettingsPageViewModel : ObservableObject
     [RelayCommand]
     private void ApiKeySave()
     {
-        var settings = AppSettings.Instance;
+        var settings = _appSettings.Settings;
         settings.AiProvider      = _currentProvider;
         settings.GroqApiKey       = _groqKey.Length       == 0 ? null : _groqKey;
         settings.OpenAiApiKey     = _openAiKey.Length     == 0 ? null : _openAiKey;
@@ -646,14 +660,14 @@ public partial class SettingsPageViewModel : ObservableObject
         // selection and immediately clicked Test, _currentProvider may
         // still reflect the previous selection (StashAiKey hasn't run
         // yet in that race window).
-        AiTestResult = await AiExplainer.TestKeyAsync(key, AppSettings.Instance.AiProvider);
+        AiTestResult = await AiExplainer.TestKeyAsync(key, _appSettings.Settings.AiProvider);
     }
 
     public void SetAiProvider(string provider)
     {
         _currentProvider = provider;
-        AppSettings.Instance.AiProvider = provider;
-        AppSettings.Instance.Save();
+        _appSettings.Settings.AiProvider = provider;
+        _appSettings.Settings.Save();
         OnPropertyChanged(nameof(SelectedAiProvider));
     }
 

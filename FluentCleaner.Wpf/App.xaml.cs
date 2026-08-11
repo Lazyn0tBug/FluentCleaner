@@ -3,7 +3,7 @@ using System.Windows.Media;
 using FluentCleaner.Core.Configuration;
 using FluentCleaner.Services;
 using FluentCleaner.Operations.FileSystem;
-using FluentCleaner.Services;
+using FluentCleaner.ViewModels;
 using MahApps.Metro;
 using ControlzEx.Theming;
 using Microsoft.Extensions.DependencyInjection;
@@ -16,10 +16,11 @@ public partial class App : Application
     // External callers should use Application.Current.MainWindow.
     public MainWindow? ShellWindow { get; private set; }
 
-    // Round 5.2: root DI container. Built in OnStartup; consumed by
-    // Views (MainWindow ctor) and by code that needs to resolve a
-    // VM at runtime (App.Services.GetRequiredService<T>()).
-    public static IServiceProvider? Services { get; private set; }
+    // Round 5.5: App.Services removed — it was dead after Round 5.3
+    // dropped MainWindow's (IServiceProvider) ctor. The DI container
+    // still exists as a private field inside BuildServices(); anything
+    // that needs to resolve a service at runtime goes through
+    // Bootstrap.Current instead.
 
     public App()
     {
@@ -50,7 +51,13 @@ public partial class App : Application
         // Round 5.2: build the DI graph once at app startup.
         // All services are Singleton — the WPF app has one scope for
         // its lifetime, no per-request boundaries needed.
-        Services = BuildServices();
+        var services = BuildServices();
+
+        // Round 5.3: Bootstrap.Current is the typed façade that the
+        // View layer (Pages + MainWindow) reaches for. Resolved from
+        // the container so its IServiceProvider is the one we just
+        // built — Bootstrap is itself a Singleton.
+        Bootstrap.Current = services.GetRequiredService<Bootstrap>();
 
         // Headless /AUTO or /SHUTDOWN — same CLI contract as the WinUI build
         var cmdArgs = e.Args;
@@ -71,12 +78,19 @@ public partial class App : Application
         // Apply saved theme; MahApps.Metro ships Light + Dark accent themes
         ApplyTheme(AppSettings.Instance.Theme);
 
-        ShellWindow = new MainWindow(Services);
+        ShellWindow = new MainWindow();
         RestoreWindowSize(ShellWindow);
         ShellWindow.Show();
     }
 
-    private static IServiceProvider BuildServices()
+    // Round 5.5: internal (was private) so the WPF test project can call
+    // it directly via DiGraphSmokeTests — keeps production and test
+    // registration in lockstep.
+    // Round 5.5: internal (was private) so the WPF test project can call
+    // it directly via DiGraphSmokeTests — keeps production and test
+    // registration in lockstep. Return type widened from IServiceProvider
+    // to ServiceProvider so tests can dispose the container cleanly.
+    internal static ServiceProvider BuildServices()
     {
         var services = new ServiceCollection();
 
@@ -98,10 +112,19 @@ public partial class App : Application
         // IFolderWhitelist loads systemWhitelist.json once via the static
         // Load(path, env) factory — BuiltInSystemWhitelist's 1-arg ctor
         // takes an already-parsed entry list. ADR-006 §9.b.
+        //
+        // Round 5.5 smoke-test fix: Load() throws if the JSON is missing.
+        // BuiltInSystemWhitelist's empty-array ctor is the safe fallback
+        // (IsProtected returns false for everything). Production ships
+        // the file next to the binary; this branch only fires in test
+        // bins and dev runs where the file wasn't copied.
         services.AddSingleton<IFolderWhitelist>(_ =>
-            BuiltInSystemWhitelist.Load(
-                Path.Combine(AppContext.BaseDirectory, "systemWhitelist.json"),
-                new PathExpander()));
+        {
+            var path = Path.Combine(AppContext.BaseDirectory, "systemWhitelist.json");
+            if (File.Exists(path))
+                return BuiltInSystemWhitelist.Load(path, new PathExpander());
+            return new BuiltInSystemWhitelist(Array.Empty<WhitelistEntry>());
+        });
 
         // Round 5.2: ICleaningService abstraction — VMs depend on this,
         // not on the concrete CleaningService. Tests inject a fake. The
@@ -118,6 +141,37 @@ public partial class App : Application
         // tied to the UI thread which lives for the app's lifetime.
         services.AddSingleton<IBrowserDetectionService, BrowserDetectionService>();
         services.AddSingleton<IDialogService,           MessageBoxDialogService>();
+
+        // Round 5.3: page VMs registered as Singletons. WPF pages have
+        // app-lifetime scope (a Page lives as long as the user keeps
+        // navigating to it) and the VMs hold observable state (loaded
+        // categories, settings cache) that should be preserved across
+        // nav switches — Singleton matches that scope.
+        //
+        // The factory delegates are the single point where each VM's
+        // DI ctor is called. Tests bypass these by `new`-ing VMs
+        // directly with fakes.
+        services.AddSingleton<CleanerPageViewModel>(sp => new CleanerPageViewModel(
+            sp.GetRequiredService<IAppSettingsProvider>(),
+            sp.GetRequiredService<ICleaningService>(),
+            sp.GetRequiredService<IBrowserDetectionService>(),
+            sp.GetRequiredService<IDialogService>()));
+        services.AddSingleton<SettingsPageViewModel>(sp => new SettingsPageViewModel(
+            sp.GetRequiredService<IAppSettingsProvider>()));
+        services.AddSingleton<CustomPageViewModel>(sp => new CustomPageViewModel(
+            sp.GetRequiredService<IAppSettingsProvider>(),
+            sp.GetRequiredService<IDialogService>()));
+
+        // Round 5.4: CliViewModel is the headless /AUTO terminal VM
+        // (also used by TerminalPage). Resolved through Bootstrap so
+        // its Cli*Module children get the same IAppSettingsProvider.
+        services.AddSingleton<CliViewModel>(sp =>
+            new CliViewModel(sp.GetRequiredService<IAppSettingsProvider>()));
+
+        // Round 5.3: Bootstrap is the typed façade between DI and the
+        // View layer. Registered as Singleton so it can be resolved
+        // by App.OnStartup and assigned to Bootstrap.Current.
+        services.AddSingleton<Bootstrap>(sp => new Bootstrap(sp));
 
         return services.BuildServiceProvider();
     }

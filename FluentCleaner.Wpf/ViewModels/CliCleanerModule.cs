@@ -12,6 +12,19 @@ public class CliCleanerModule
     private readonly DetectionService _detection = new();
     private readonly CleaningService  _cleaner   = new();
 
+    // Round 5.4: IAppSettingsProvider is the single settings source
+    // (no more AppSettings.Instance reads in this module). Parameterless
+    // ctor delegates through it; CliViewModel passes its own provider
+    // when it constructs this module.
+    private readonly IAppSettingsProvider _appSettings;
+
+    public CliCleanerModule() : this(new AppSettingsProvider(AppSettings.Instance)) { }
+
+    public CliCleanerModule(IAppSettingsProvider appSettings)
+    {
+        _appSettings = appSettings;
+    }
+
     private List<CleanerEntry> _entries = [];   // loaded on InitAsync, used for all commands
 
     // --- Init -------------------------------------------------------------------
@@ -22,12 +35,12 @@ public class CliCleanerModule
     {
         // Old single-database terminal loading. I kept this here as reference because
         // the Cleaner page now supports with v26.04.30 multiple enabled databases.
-        // var path = AppSettings.Instance.ResolveWinapp2Path();
+        // var path = _appSettings.Settings.ResolveWinapp2Path();
         // var all = await _parser.ParseFileAsync(path);
 
         // Match the Cleaner page: load every enabled database, merge entries,
         // then deduplicate by name so Winapp2/Winapp3/custom overlaps stay sane.
-        var paths = AppSettings.Instance.ResolveDatabasePaths().ToList();
+        var paths = _appSettings.Settings.ResolveDatabasePaths().ToList();
         var all   = new List<CleanerEntry>();
         foreach (var path in paths)
             all.AddRange(await _parser.ParseFileAsync(path));
@@ -141,7 +154,7 @@ public class CliCleanerModule
 
         if (name.Equals("selected", StringComparison.OrdinalIgnoreCase))
         {
-            var saved = AppSettings.Instance.SelectedEntries;
+            var saved = _appSettings.Settings.SelectedEntries;
             return _entries
                 .Where(e => saved.Count > 0 ? saved.Contains(e.Name) : e.Default)
                 .ToList();

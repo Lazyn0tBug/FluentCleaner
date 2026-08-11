@@ -20,8 +20,20 @@ public partial class CustomPageViewModel : ObservableObject, IPageActions
     // CustomPage doesn't have a complex "open what" decision tree.
     private readonly IDialogService _dialog;
 
-    public CustomPageViewModel() : this(new MessageBoxDialogService()) { }
-    public CustomPageViewModel(IDialogService dialog) => _dialog = dialog;
+    // Round 5.3: IAppSettingsProvider captured for parity with the
+    // other page VMs and for Round 5.4 (which will read settings from
+    // here instead of AppSettings.Instance).
+    private readonly IAppSettingsProvider _appSettings;
+
+    public CustomPageViewModel() : this(new AppSettingsProvider(AppSettings.Instance), new MessageBoxDialogService()) { }
+
+    public CustomPageViewModel(IDialogService dialog) : this(new AppSettingsProvider(AppSettings.Instance), dialog) { }
+
+    public CustomPageViewModel(IAppSettingsProvider appSettings, IDialogService dialog)
+    {
+        _appSettings = appSettings;
+        _dialog      = dialog;
+    }
 
     public ObservableCollection<CustomEntryVm> Entries { get; } = [];
     private readonly List<CustomEntryVm> _allEntries = [];   // unfiltered source of truth

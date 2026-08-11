@@ -10,8 +10,25 @@ namespace FluentCleaner.ViewModels;
 // All my domain logic lives in the two Cli*Module classes below.
 public partial class CliViewModel : ObservableObject
 {
-    private readonly CliCleanerModule _cleaner = new();   // winapp2 clean/analyze/list/categories
-    private readonly CliDebloatModule _appx    = new();   // appx debloater module
+    // Round 5.4: IAppSettingsProvider is the single settings source.
+    // Parameterless ctor delegates through it (with a default provider
+    // over the singleton) so existing `new CliViewModel()` calls
+    // in TerminalPage and tests keep working unchanged.
+    private readonly IAppSettingsProvider _appSettings;
+
+    // Initialised in ctor (not via field initializer) because we need
+    // _appSettings available when building the modules.
+    private readonly CliCleanerModule _cleaner;   // winapp2 clean/analyze/list/categories
+    private readonly CliDebloatModule _appx;      // appx debloater module
+
+    public CliViewModel() : this(new AppSettingsProvider(AppSettings.Instance)) { }
+
+    public CliViewModel(IAppSettingsProvider appSettings)
+    {
+        _appSettings = appSettings;
+        _cleaner     = new CliCleanerModule(appSettings);
+        _appx        = new CliDebloatModule(appSettings);
+    }
 
     // Hidden/experimental terminal commands. Keeping them centralized makes it obvious
     // which commands are not regular UI features.
@@ -171,8 +188,8 @@ public partial class CliViewModel : ObservableObject
             return;
         }
 
-        AppSettings.Instance.Theme = theme;
-        AppSettings.Instance.Save();
+        _appSettings.Settings.Theme = theme;
+        _appSettings.Settings.Save();
         (Application.Current as App)?.ApplyTheme(theme);
         Output.Add(ResourceService.Fmt("CLI_ThemeSet", arg));
     }
@@ -194,8 +211,8 @@ public partial class CliViewModel : ObservableObject
             return;
         }
 
-        AppSettings.Instance.Backdrop = value;
-        AppSettings.Instance.Save();
+        _appSettings.Settings.Backdrop = value;
+        _appSettings.Settings.Save();
         (Application.Current as App)?.ApplyBackdrop(value);
         Output.Add(ResourceService.Fmt("CLI_BackdropSet", value));
     }

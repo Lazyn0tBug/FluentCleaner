@@ -11,6 +11,19 @@ public class CliDebloatModule
     private static readonly string WinappxPath =
         Path.Combine(AppContext.BaseDirectory, "Winappx.ini");
 
+    // Round 5.4: IAppSettingsProvider is the single settings source
+    // (no more AppSettings.Instance reads in this module). Parameterless
+    // ctor delegates through it; CliViewModel passes its own provider
+    // when it constructs this module.
+    private readonly IAppSettingsProvider _appSettings;
+
+    public CliDebloatModule() : this(new AppSettingsProvider(AppSettings.Instance)) { }
+
+    public CliDebloatModule(IAppSettingsProvider appSettings)
+    {
+        _appSettings = appSettings;
+    }
+
     // Cached after InitAsync; also used by GetSuggestions
     private List<AppxEntry>? _entries;
 
@@ -19,7 +32,7 @@ public class CliDebloatModule
     // Pre-load Winappx.ini so autocomplete works before the first appx command
     public async Task InitAsync()
     {
-        if (AppSettings.Instance.EnableWinappx && File.Exists(WinappxPath))
+        if (_appSettings.Settings.EnableWinappx && File.Exists(WinappxPath))
             _entries = await AppxService.ParseDatabaseAsync(WinappxPath);
     }
 
@@ -166,7 +179,7 @@ public class CliDebloatModule
     // no restart required. The cache is only used when the setting is enabled.
     private async Task<List<AppxEntry>> GetEntriesAsync(ObservableCollection<string> output)
     {
-        if (!AppSettings.Instance.EnableWinappx)
+        if (!_appSettings.Settings.EnableWinappx)
         {
             _entries = null;   // drop cache so re-enable picks up a fresh load
             output.Add(ResourceService.Get("CLI_AppxDisabled"));

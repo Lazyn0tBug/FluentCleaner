@@ -82,7 +82,7 @@ public class CleaningService : ICleaningService
     }
 
     // Round 5.3 forward-compat: ctor overload with IAppSettingsProvider so
-    // BuildExclusions can stop reading AppSettings.Instance. Today's
+    // BuildExclusions can stop reading _appSettings.Settings. Today's
     // default-ctor path keeps the global singleton for the existing 234
     // tests — Round 5.4 actually deletes AppSettings.Instance callers.
     public CleaningService(
@@ -97,7 +97,12 @@ public class CleaningService : ICleaningService
         _appSettings = appSettings;
     }
 
-    private IAppSettingsProvider? _appSettings;
+    // Round 5.4: always non-null because the field initializer wires up
+    // a default provider over AppSettings.Instance. The 6-arg ctor
+    // (DI path) replaces it with a fully-wired provider; legacy
+    // 5-arg ctor callers (the Round 3.2 test suite) inherit the
+    // default and continue to read from the singleton.
+    private IAppSettingsProvider _appSettings = new AppSettingsProvider(AppSettings.Instance);
 
     // --- Public api --------------------------------------------------
     // Round 3.2-followup: Analyze is now genuinely async via IPathLister
@@ -393,7 +398,7 @@ public class CleaningService : ICleaningService
             AddRule(ex, rules);
 
         // app-level exclusions;so this are the paths the user never wants touched, regardless of INI
-        var settings = AppSettings.Instance;
+        var settings = _appSettings.Settings;
         if (settings.GlobalExclusionsEnabled)
             foreach (var line in settings.GlobalExclusions)
                 AddRule(ExcludeKeyEntry.Parse(line), rules);

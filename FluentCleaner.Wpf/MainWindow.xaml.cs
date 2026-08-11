@@ -10,13 +10,11 @@ public partial class MainWindow : MetroWindow
 {
     public string InsiderSubtitle => AppInfo.InsiderSubtitle;
 
-    // Round 5.2: parameterless ctor stays for XAML compatibility
-    // (MainWindow is App.xaml's StartupUri and XAML's reflection
-    // needs parameterless). The DI path comes through App.xaml.cs
-    // which now passes Services (IServiceProvider).
-    public MainWindow() : this(App.Services) { }
-
-    public MainWindow(IServiceProvider? services)
+    // Round 5.3: Pages reach the typed service-locator through
+    // Bootstrap.Current. MainWindow itself doesn't need DI — it just
+    // constructs Pages, which resolve their VMs internally via the
+    // Bootstrap they're handed in their ctors.
+    public MainWindow()
     {
         InitializeComponent();
 
@@ -33,13 +31,19 @@ public partial class MainWindow : MetroWindow
         SearchBox.Text = "";
 
         var tag = item.Tag as string;
+        var boot = Bootstrap.Current;
+
+        // Round 5.3: Pages are constructed via the Bootstrap façade so
+        // each VM (and the VM's services) come from the composition
+        // root. Unknown tags degrade to CleanerPage — same default as
+        // the pre-DI behaviour.
         PageHost.Content = tag switch
         {
-            "Cleaner"  => new CleanerPage(),
-            "Custom"   => new CustomPage(),
+            "Cleaner"  => new CleanerPage(boot),
+            "Custom"   => new CustomPage(boot),
             "Terminal" => new TerminalPage(),
-            "Settings" => new SettingsPage(),
-            _          => new CleanerPage(),
+            "Settings" => new SettingsPage(boot),
+            _          => new CleanerPage(boot),
         };
 
         SyncSearchState();
