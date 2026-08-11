@@ -74,6 +74,19 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
     private bool _suppressSave;                             // prevents N disk writes when SelectAll/SelectNone fires per-entry callbacks
     private CancellationTokenSource? _cts;                  // lives only during an active scan or clean; null = nothing running
 
+    // Round 6.2c: cancel any in-flight scan/clean and start a new one.
+    // Single-flight semantics — clicking Analyze on a different category
+    // (or hitting Cancel, then Analyze) cancels the previous operation
+    // cleanly so its `finally` block runs (resets IsBusy etc.).
+    private CancellationTokenSource BeginScan()
+    {
+        var prev = _cts;
+        _cts = new CancellationTokenSource();
+        prev?.Cancel();
+        prev?.Dispose();
+        return _cts;
+    }
+
     // --- Observable state ---------------------------------------------------
     [ObservableProperty]
     private ObservableCollection<CleanerCategoryViewModel> _categories = [];    // left panel: category tree
@@ -283,9 +296,13 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
         IsBusy     = true;
         StatusText = ResourceService.Get("St_ParsingDatabases");
 
-        var allEntries = new List<CleanerEntry>();
-        foreach (var path in filePaths)
-            allEntries.AddRange(await _parser.ParseFileAsync(path));
+        // Round 6.2a (S1): parse multiple databases in parallel — each
+        // Winapp2Parser.ParseFileAsync is CPU-bound (regex + INI parsing),
+        // so concurrent parsing scales with the number of databases the
+        // user has configured (typically 1-3; up to ~5 with Winapp2 + Winapp3
+        // + Winappx + custom .ini files).
+        var perDb = await Task.WhenAll(filePaths.Select(p => _parser.ParseFileAsync(p)));
+        var allEntries = perDb.SelectMany(e => e).ToList();
 
         // Deduplicate entries that appear in multiple databases (by name)
         allEntries = allEntries.DistinctBy(e => e.Name, StringComparer.OrdinalIgnoreCase).ToList();
@@ -296,7 +313,20 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
         _loadedEntries.RemoveAll(e => e.IsCustom);
         _loadedEntries.AddRange(await _customService.LoadEnabledEntriesAsync());
 
-        RebuildVisibleCategories();
+        // Round 6.2b: build categories one at a time, yielding to the
+        // dispatcher between each so the first category renders before
+        // subsequent ones finish building. Without this, all categories
+        // land in one frame and the user waits the full rebuild time
+        // before seeing anything.
+        var groups = _loadedEntries
+            .Select(e => (Entry: e, Category: CategoryResolver.TryMapLangSecRef(e)))
+            .GroupBy(x => x.Category)
+            .OrderBy(g => g.Key.Order)
+            .ThenBy(g => g.Key.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var saved = new HashSet<string>(_appSettings.Settings.SelectedEntries, StringComparer.OrdinalIgnoreCase);
+        await StreamBuildCategoriesAsync(groups, saved);
 
         StatusText = ResourceService.Fmt("St_AnalysisReady", _loadedEntries.Count, allEntries.Count);
         RefreshCategoryState();
@@ -339,8 +369,7 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
 
         BeginResultsRun(ResourceService.Get("St_Scanning"));
 
-        using var cts = new CancellationTokenSource();
-        _cts = cts;
+        var cts = BeginScan();
 
         try
         {
@@ -409,8 +438,7 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
         ScanProgress       = 0;                                                     // reset from Analyze's 100%
         StatusText         = ResourceService.Get("St_Cleaning");
 
-        using var cts = new CancellationTokenSource();
-        _cts = cts;
+        var cts = BeginScan();
 
         long freedBytes = 0;
         int  removed    = 0;
@@ -504,8 +532,7 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
         IsBusy             = true;
         SelectedResultLine = null;
 
-        using var cts = new CancellationTokenSource();
-        _cts = cts;
+        var cts = BeginScan();
 
         try
         {
@@ -534,8 +561,7 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
         IsBusy             = true;
         SelectedResultLine = null;
 
-        using var cts = new CancellationTokenSource();
-        _cts = cts;
+        var cts = BeginScan();
 
         try
         {
@@ -582,8 +608,7 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
 
         BeginResultsRun(ResourceService.Fmt("St_CategoryScanning", categoryVm.Name));
 
-        using var cts = new CancellationTokenSource();
-        _cts = cts;
+        var cts = BeginScan();
 
         try
         {
@@ -688,75 +713,103 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
     }
 
     // Turn a flat entry list into grouped view models for the left pane.
+    //
+    // Round 6.2b: Build each category one at a time, awaiting the message
+    // pump between categories so the UI sees the first category's rows
+    // rendered before the next one starts building. Saved-state
+    // aggregation + first-category defaults (Round 6.1b) live in
+    // BuildSingleCategory so both the streaming path and the search
+    // path (RebuildVisibleCategories) get identical behavior.
     private void RebuildCategories(List<CleanerEntry> entries)
     {
         Categories.Clear();
 
         var groups = entries
-            .Select(e => new { Entry = e, Category = CategoryResolver.TryMapLangSecRef(e) })
+            .Select(e => (Entry: e, Category: CategoryResolver.TryMapLangSecRef(e)))
             .GroupBy(x => x.Category)
             .OrderBy(g => g.Key.Order)
-            .ThenBy(g => g.Key.Name, StringComparer.OrdinalIgnoreCase);
+            .ThenBy(g => g.Key.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
 
         var saved = _appSettings.Settings.SelectedEntries;
 
+        // Round 6.2b: synchronous path — used by search where we already
+        // have a small visible set. Streaming path (LoadWinapp2Async) uses
+        // StreamBuildCategoriesAsync below to yield between groups.
+        foreach (var group in groups)
+            Categories.Add(BuildSingleCategory(group, saved, isFirst: false));
+    }
+
+    // Round 6.2b: build categories one at a time, yielding to the message
+    // pump between each so the first category renders before subsequent
+    // ones start building. Used by LoadWinapp2Async — the initial-load
+    // path where the full 3,721-entry build dominates the perceived
+    // startup time. For the search path (small filtered slice), the
+    // synchronous RebuildCategories is sufficient.
+    private async Task StreamBuildCategoriesAsync(
+        List<IGrouping<FluentCleaner.Services.CategoryResolver.CategoryInfo, (CleanerEntry Entry, FluentCleaner.Services.CategoryResolver.CategoryInfo Category)>> groups,
+        HashSet<string> saved)
+    {
+        Categories.Clear();
+
+        bool isFirst = true;
         foreach (var group in groups)
         {
-            var catVm = new CleanerCategoryViewModel(group.Key.Name);
-            foreach (var item in group.OrderBy(x => x.Entry.Name, StringComparer.OrdinalIgnoreCase))
+            Categories.Add(BuildSingleCategory(group, saved, isFirst));
+            isFirst = false;
+            // Yield to the dispatcher so the UI can render the category
+            // we just added before we start the next one. Without this,
+            // all categories appear in one frame.
+            await System.Windows.Application.Current.Dispatcher
+                .InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Background);
+        }
+    }
+
+    // Round 6.2b: shared builder for one category — VM + per-entry
+    // wiring + IsSelected aggregation + first-category defaults.
+    // Returns the fully-configured CleanerCategoryViewModel; caller
+    // decides when to add it to the ObservableCollection.
+    private CleanerCategoryViewModel BuildSingleCategory(
+        IGrouping<FluentCleaner.Services.CategoryResolver.CategoryInfo, (CleanerEntry Entry, FluentCleaner.Services.CategoryResolver.CategoryInfo Category)> group,
+        HashSet<string> saved,
+        bool isFirst)
+    {
+        var catVm = new CleanerCategoryViewModel(group.Key.Name);
+        foreach (var (entry, _) in group.OrderBy(x => x.Entry.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            var entryVm = new CleanerEntryViewModel(entry);
+
+            entryVm.IsSelected = saved.Count > 0
+                ? saved.Contains(entry.Name)
+                : entry.Default;
+
+            entryVm.PropertyChanged += (_, e) =>
             {
-                var entryVm = new CleanerEntryViewModel(item.Entry);
-
-                entryVm.IsSelected = saved.Count > 0
-                    ? saved.Contains(item.Entry.Name)
-                    : item.Entry.Default;
-
-                // Auto-save whenever the user toggles a single checkbox.
-                // Important: pass the changed row so search results don't overwrite
-                // the full saved selection with only the currently visible entries.
-                entryVm.PropertyChanged += (_, e) =>
-                {
-                    if (e.PropertyName == nameof(CleanerEntryViewModel.IsSelected))
-                        SaveSelection(entryVm);
-                };
-
-                catVm.Entries.Add(entryVm);
-            }
-
-            // Round 6.1c: when the category checkbox toggles, re-filter
-            // the visible ResultLines (entries already in the cache become
-            // visible, or vice versa). No scan work — the cache holds
-            // everything; we just decide what to render.
-            catVm.PropertyChanged += (_, e) =>
-            {
-                if (e.PropertyName == nameof(CleanerCategoryViewModel.IsSelected))
-                    RefreshVisibleResultLines();
+                if (e.PropertyName == nameof(CleanerEntryViewModel.IsSelected))
+                    SaveSelection(entryVm);
             };
 
-            // Round 6.1b: aggregate-state checkbox + first-category defaults.
-            //  - Reflect aggregate per-entry state in the category checkbox
-            //    (true when ALL entries are selected; never tri-state for 6.1).
-            //  - First category in sorted order is auto-expanded and, on a
-            //    fresh load (no saved selection), auto-selected — gives the
-            //    user an immediate starting point. Saved selection from a
-            //    previous session still wins per-entry.
-            catVm.SetIsSelectedSilent(catVm.Entries.All(e => e.IsSelected));
-
-            if (Categories.Count == 0)
-            {
-                catVm.IsExpanded = true;
-                if (saved.Count == 0)
-                {
-                    // Fresh load: select the first category (this DOES
-                    // propagate to entries — the partial-change handler
-                    // flips every entry's IsSelected to true, which the
-                    // saved-selection handler then persists).
-                    catVm.IsSelected = true;
-                }
-            }
-
-            Categories.Add(catVm);
+            catVm.Entries.Add(entryVm);
         }
+
+        // Round 6.1c: re-filter visible results when category checkbox toggles
+        catVm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(CleanerCategoryViewModel.IsSelected))
+                RefreshVisibleResultLines();
+        };
+
+        // Round 6.1b: aggregate checkbox + first-category defaults
+        catVm.SetIsSelectedSilent(catVm.Entries.All(e => e.IsSelected));
+
+        if (isFirst)
+        {
+            catVm.IsExpanded = true;
+            if (saved.Count == 0)
+                catVm.IsSelected = true;   // fresh load — propagate to entries
+        }
+
+        return catVm;
     }
 
     // All the little "derived state" toggles live here so we do not forget one
