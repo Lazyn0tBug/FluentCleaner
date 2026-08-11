@@ -107,8 +107,16 @@ public class CleaningService : ICleaningService
     // --- Public api --------------------------------------------------
     // Round 3.2-followup: Analyze is now genuinely async via IPathLister
     // (the old Task.Run wrapper is gone — Analyze does its own awaits).
-    public async Task<ScanResult> AnalyzeAsync(CleanerEntry entry, IProgress<string>? progress = null, CancellationToken token = default)
-        => await AnalyzeAsyncInternal(entry, progress, token);
+    //
+    // Round 6.1c: sizeProgress streams per-file size as each file's size
+    // syscall returns. The list (FilesToDelete) is populated immediately
+    // for fast UI rendering; sizes fill in live as the disk responds.
+    public async Task<ScanResult> AnalyzeAsync(
+        CleanerEntry entry,
+        IProgress<string>? progress = null,
+        IProgress<SizeProgress>? sizeProgress = null,
+        CancellationToken token = default)
+        => await AnalyzeAsyncInternal(entry, progress, sizeProgress, token);
 
     public Task<(int count, long bytes)> CleanAsync(ScanResult result, IProgress<string>? progress = null, CancellationToken token = default)
         => CleanAsyncInternal(result, progress, token);
@@ -118,7 +126,11 @@ public class CleaningService : ICleaningService
     /* Read-only phase. Walks FileKeys and RegKeys, builds the deletion list, touches nothing.
        Locked files get skipped here too;they'd fail at delete time anyway and would just
        inflate the reported size for no reason. */
-    private async Task<ScanResult> AnalyzeAsyncInternal(CleanerEntry entry, IProgress<string>? progress, CancellationToken token = default)
+    private async Task<ScanResult> AnalyzeAsyncInternal(
+        CleanerEntry entry,
+        IProgress<string>? progress,
+        IProgress<SizeProgress>? sizeProgress,
+        CancellationToken token = default)
     {
         var result = new ScanResult { Entry = entry };
         var excluded = BuildExclusions(entry);
@@ -147,7 +159,13 @@ public class CleaningService : ICleaningService
                     if (size == 0 && !File.Exists(file)) continue;
 
                     result.FilesToDelete.Add(file);
-                    result.TotalBytes += size;
+                    result.SizeByFile[file] = size;
+                    result.TotalBytes      += size;
+
+                    // Round 6.1c: per-file size stream — View's IProgress<T>
+                    // handler updates the matching ScanResultLine live. Fire-and-
+                    // forget; sizeProgress is allowed to be null (no observer).
+                    sizeProgress?.Report(new SizeProgress(file, size));
                 }
             }
             catch (OperationCanceledException) { throw; }  //cancel must reach the caller, not get swallowed

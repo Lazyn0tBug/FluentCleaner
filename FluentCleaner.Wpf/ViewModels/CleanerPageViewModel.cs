@@ -62,6 +62,13 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
                dialog) { }
 
     private readonly List<ScanResult> _lastScan = [];       // hand-off between "Analyze" and "Clean"
+
+    // Round 6.1c: per-entry ScanResultLine cache. Keyed by entry so the
+    // SizeProgress callback can update the matching line's Size field
+    // live without scanning _lastScan. RefreshVisibleResultLines reads
+    // from this dict (filtered by category.IsSelected) to build the
+    // user-visible ResultLines collection.
+    private readonly Dictionary<CleanerEntry, ScanResultLine> _entryToLine = new();
     private List<CleanerEntry> _loadedEntries    = [];      // installed main-DB entries + all enabled custom entries (custom skips IsInstalled)
     private List<string> _lastPaths = [];                   // stored so Refresh can reload without the paths being passed again
     private bool _suppressSave;                             // prevents N disk writes when SelectAll/SelectNone fires per-entry callbacks
@@ -344,7 +351,7 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
 
             foreach (var entry in selected)
             {
-                var result = await AnalyzeEntryInternalAsync(entry, progress, keepDetailSelection: false, cts.Token);
+                var result = await AnalyzeEntryInternalAsync(entry, progress, keepDetailSelection: false, sizeProgress: null, cts.Token);
                 totalBytes += result.TotalBytes;
                 totalFiles += result.FilesToDelete.Count;
                 totalReg   += result.RegistryToDelete.Count;
@@ -503,7 +510,7 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
         try
         {
             var result = await AnalyzeEntryInternalAsync(entryVm.Entry,
-                new Progress<string>(msg => StatusText = msg), keepDetailSelection: true, cts.Token);
+                new Progress<string>(msg => StatusText = msg), keepDetailSelection: true, sizeProgress: null, cts.Token);
 
             StatusText = ResourceService.Fmt("St_EntryScanned", entryVm.Name, result.FilesToDelete.Count, result.RegistryToDelete.Count);
             UpdateTotalsFromLastScan();
@@ -562,6 +569,13 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
     // --- Category -----------------------------------------------------------
 
     // Batch scan for one whole category.
+    //
+    // Round 6.1c: scans ALL entries in the category regardless of IsSelected.
+    // The user's clarified vision is that background data for unselected
+    // categories should still be computed — toggling a category's checkbox
+    // then re-renders its already-cached results instantly. We do pay the
+    // I/O cost up-front, but on slow disks the user sees the entry list
+    // immediately when toggling a category (the cache hits).
     public async Task AnalyzeCategoryAsync(CleanerCategoryViewModel categoryVm)
     {
         if (IsBusy) return;
@@ -573,19 +587,19 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
 
         try
         {
-            var selected = categoryVm.Entries.Where(e => e.IsSelected).ToList();
-            int done = 0, total = selected.Count;
+            var allEntries = categoryVm.Entries.ToList();  // all, not just selected
+            int done = 0, total = allEntries.Count;
             var progress = new Progress<string>(msg =>
                 StatusText = msg);
 
-            foreach (var entryVm in selected)
+            foreach (var entryVm in allEntries)
             {
-                await AnalyzeEntryInternalAsync(entryVm.Entry, progress, keepDetailSelection: false, cts.Token);
+                await AnalyzeEntryInternalAsync(entryVm.Entry, progress, keepDetailSelection: false, sizeProgress: null, cts.Token);
                 ScanProgress = ++done * 100.0 / total;
             }
 
             UpdateTotalsFromLastScan();
-            StatusText = ResourceService.Fmt("St_CategoryScanned", categoryVm.Name, selected.Count);
+            StatusText = ResourceService.Fmt("St_CategoryScanned", categoryVm.Name, allEntries.Count);
         }
         catch (OperationCanceledException)
         {
@@ -612,7 +626,7 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
         {
             var selected = categoryVm.Entries.Where(e => e.IsSelected).ToList();
             foreach (var vm in selected.Where(vm => !_lastScan.Any(r => r.Entry == vm.Entry)))
-                await AnalyzeEntryInternalAsync(vm.Entry, progress, keepDetailSelection: false);
+                await AnalyzeEntryInternalAsync(vm.Entry, progress, keepDetailSelection: false, sizeProgress: null);
 
             var results               = _lastScan.Where(r => selected.Any(vm => vm.Entry == r.Entry)).ToList();
             var (removed, freedBytes) = await CleanResultsAsync(results, progress);
@@ -708,6 +722,39 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
 
                 catVm.Entries.Add(entryVm);
             }
+
+            // Round 6.1c: when the category checkbox toggles, re-filter
+            // the visible ResultLines (entries already in the cache become
+            // visible, or vice versa). No scan work — the cache holds
+            // everything; we just decide what to render.
+            catVm.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(CleanerCategoryViewModel.IsSelected))
+                    RefreshVisibleResultLines();
+            };
+
+            // Round 6.1b: aggregate-state checkbox + first-category defaults.
+            //  - Reflect aggregate per-entry state in the category checkbox
+            //    (true when ALL entries are selected; never tri-state for 6.1).
+            //  - First category in sorted order is auto-expanded and, on a
+            //    fresh load (no saved selection), auto-selected — gives the
+            //    user an immediate starting point. Saved selection from a
+            //    previous session still wins per-entry.
+            catVm.SetIsSelectedSilent(catVm.Entries.All(e => e.IsSelected));
+
+            if (Categories.Count == 0)
+            {
+                catVm.IsExpanded = true;
+                if (saved.Count == 0)
+                {
+                    // Fresh load: select the first category (this DOES
+                    // propagate to entries — the partial-change handler
+                    // flips every entry's IsSelected to true, which the
+                    // saved-selection handler then persists).
+                    catVm.IsSelected = true;
+                }
+            }
+
             Categories.Add(catVm);
         }
     }
@@ -747,26 +794,93 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
 
     // Central scan method; called by single-entry, category, and full analyze flows.
     // keepDetailSelection: if true, opens the detail view for this entry after scanning.
-    private async Task<ScanResult> AnalyzeEntryInternalAsync(CleanerEntry entry, IProgress<string> progress, bool keepDetailSelection, CancellationToken token = default)
+    //
+    // Round 6.1c:
+    //   - sizeProgress streams per-file sizes to the matching ScanResultLine
+    //     so the UI shows file counts immediately and sizes fill in live.
+    //   - Cache (in _lastScan) is populated regardless of category selection;
+    //     UI rendering is filtered by category.IsSelected via
+    //     RefreshVisibleResultLines. Scanned but not rendered = hidden
+    //     from the user but kept in memory for instant toggle.
+    private async Task<ScanResult> AnalyzeEntryInternalAsync(
+        CleanerEntry entry,
+        IProgress<string> progress,
+        bool keepDetailSelection,
+        IProgress<SizeProgress>? sizeProgress = null,
+        CancellationToken token = default)
     {
         RemoveScanResult(entry);        // Re-analyzing an entry should replace the old result, not stack duplicates forever
 
-        var result = await _cleaner.AnalyzeAsync(entry, progress, token);
+        // Build a per-file size progress that streams into the cached line.
+        // Lines are created up-front so SizeProgress fires can land even
+        // before the enumeration completes — UI shows the line with size
+        // "" first, then sizes fill in live. We hold the line + result in
+        // captured locals because the lambda can't capture a variable
+        // that's only assigned *after* the await.
+        ScanResultLine? line = null;
+        ScanResult? captured = null;
+        var sizeCallback = new Progress<SizeProgress>(sp =>
+        {
+            // Lazily create the line on first size arrival (covers
+            // entries with empty FilesToDelete — rare but possible if all
+            // paths were excluded). Without a line there's nowhere to
+            // surface the size; just drop.
+            if (line is null) line = new ScanResultLine(entry.Name, 0, 0, "");
+            if (captured is not null) captured.TotalBytes += sp.SizeBytes;
+            line.Size = captured?.FormattedSize ?? "";
+        });
+        if (sizeProgress is null) sizeProgress = sizeCallback;
+
+        var result = await _cleaner.AnalyzeAsync(entry, progress, sizeProgress, token);
+        captured = result;                       // lambda now sees the populated result
         _lastScan.Add(result);
         UpdateEntrySize(entry, result.FormattedSize);
 
-        ScanResultLine? line = null;
-        if (result.FilesToDelete.Count > 0 || result.RegistryToDelete.Count > 0)
+        // Cache the (or create the) line for live updates. Only entries
+        // with non-zero results get a line; sub-zero entries still go to
+        // the cache but don't appear in ResultLines (handled in the rebuild).
+        if (line is null && (result.FilesToDelete.Count > 0 || result.RegistryToDelete.Count > 0))
         {
             line = new ScanResultLine(entry.Name, result.FilesToDelete.Count, result.RegistryToDelete.Count,
                                       result.FormattedSize, result);
-            ResultLines.Add(line);
         }
+        if (line is not null)
+        {
+            line.Result = result;
+            line.Size = result.FormattedSize;
+            _entryToLine[entry] = line;
+        }
+
+        // Re-render visible rows from cache (filtered by selection).
+        RefreshVisibleResultLines();
 
         if (keepDetailSelection && line is not null)
             SelectedResultLine = line;
 
         return result;
+    }
+
+    // Round 6.1c: rebuild ResultLines from _entryToLine cache, filtered
+    // by each entry's parent category's IsSelected. Called after every
+    // scan AND every category IsSelected toggle — keeps the visible list
+    // in lock-step with the selection state without re-running any I/O.
+    private void RefreshVisibleResultLines()
+    {
+        // Map each entry → its category for selection lookup.
+        var entryToCategory = Categories
+            .SelectMany(c => c.Entries.Select(e => (Entry: e.Entry, Category: c)))
+            .ToDictionary(t => t.Entry, t => t.Category);
+
+        ResultLines.Clear();
+        foreach (var (entry, line) in _entryToLine)
+        {
+            if (!entryToCategory.TryGetValue(entry, out var category)) continue;
+            if (!category.IsSelected) continue;        // hidden until selected
+
+            // Lines for empty results aren't created (see AnalyzeEntry
+            // gate) — already filtered.
+            ResultLines.Add(line);
+        }
     }
 
     // "Clean" without prior "Analyze"; scans on the fly before deleting.
@@ -777,7 +891,7 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
         if (existing is not null) return existing;
 
         StatusText = ResourceService.Fmt("St_EntryScanningProgress", entryVm.Name);
-        return await AnalyzeEntryInternalAsync(entryVm.Entry, progress, keepDetailSelection: false);
+        return await AnalyzeEntryInternalAsync(entryVm.Entry, progress, keepDetailSelection: false, sizeProgress: null);
     }
 
     // Shared clean loop; used by single-entry, category, and full RunCleaner flows.
@@ -810,6 +924,8 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
     private void RemoveScanResult(ScanResult result)
     {
         _lastScan.Remove(result);
+        // Round 6.1c: also drop from _entryToLine so a re-scan starts fresh.
+        _entryToLine.Remove(result.Entry);
         var line = ResultLines.FirstOrDefault(l => l.Result == result);
         if (line is not null) ResultLines.Remove(line);
     }
@@ -921,8 +1037,30 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
     }
 }
 
-public record ScanResultLine(string AppName, int FileCount, int RegCount, string Size, ScanResult? Result = null)
+// Round 6.1c: changed from `record` to `class` so Size can update
+// live as SizeProgress callbacks fire. Record positional parameters
+// are init-only — could not support per-file size streaming without
+// this change. CountSummary / Summary are unchanged in behavior;
+// just shaped to read from properties instead of positional fields.
+public partial class ScanResultLine : ObservableObject
 {
+    public ScanResultLine(string appName, int fileCount, int regCount, string size, ScanResult? result = null)
+    {
+        AppName  = appName;
+        FileCount = fileCount;
+        RegCount  = regCount;
+        _size     = size;
+        Result    = result;
+    }
+
+    public string AppName   { get; }
+    public int    FileCount { get; }
+    public int    RegCount  { get; }
+    public ScanResult? Result { get; set; }       // settable: line is created before result is known, then wired up
+
+    [ObservableProperty]
+    private string _size;
+
     // "3988 files | 2 registry"
     public string CountSummary
     {

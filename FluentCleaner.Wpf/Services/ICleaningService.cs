@@ -14,6 +14,7 @@ public interface ICleaningService
     Task<ScanResult> AnalyzeAsync(
         CleanerEntry entry,
         IProgress<string>? progress = null,
+        IProgress<SizeProgress>? sizeProgress = null,
         CancellationToken token = default);
 
     Task<(int count, long bytes)> CleanAsync(

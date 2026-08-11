@@ -10,6 +10,13 @@ public class ScanResult
     public long TotalBytes { get; set; }                                    // Sum of file sizes at scan time, updated incrementally as files are found.
     public string FormattedSize => FormatBytes(TotalBytes);                 // Just the human-readable size string (e.g. "1.2 MB") derived from TotalBytes.
 
+    // Round 6.1c: per-file size cache, populated by CleaningService as
+    // it computes each file's size on disk. Drives the "size fills in
+    // per-file" UI behavior — see SizeProgress. Keys are absolute file
+    // paths (same as FilesToDelete). Sum of all values must equal
+    // TotalBytes; consumers can rely on that invariant.
+    public Dictionary<string, long> SizeByFile { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
     public static string FormatBytes(long bytes)
     {
         if (bytes < 1024) return $"{bytes} B";
@@ -18,6 +25,12 @@ public class ScanResult
         return $"{bytes / (1024.0 * 1024 * 1024):F2} GB";
     }
 }
+
+// Round 6.1c: streaming per-file size report from CleaningService.AnalyzeAsync.
+// Yielded once per file after the size syscall returns. View subscribes via
+// IProgress<SizeProgress> and updates the matching ScanResultLine live —
+// list renders immediately, sizes fill in as the disk responds.
+public record SizeProgress(string Path, long SizeBytes);
 
 /* Describes a single registry key or value to delete.
    If ValueName is null the entire key tree is removed; otherwise only that value is deleted. */
