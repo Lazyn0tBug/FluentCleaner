@@ -1,0 +1,157 @@
+# ADR-007: Bootstrapping + DI (Round 5)
+
+> **Status**: Draft (awaiting user decision on scope)
+> **Deciders**: Project author
+> **Branch**: `feature/round-4-scanning`
+> **Companion**: [`MIGRATION_PLAN_PROGRESSIVE.md`](MIGRATION_PLAN_PROGRESSIVE.md) — Round 5
+
+---
+
+## Context
+
+Round 5 was originally scoped as "3 files + DI". After cherry-picking the
+WinForms layer I see the real scope is **substantially larger** — a full
+DI rewrite of the WPF branch, not an additive cherry-pick.
+
+### What WinForms has (the target)
+
+```
+FluentCleaner.Core/Operations/Bootstrapping/
+├── FluentCleanerBootstrapper.cs    composition root: parses Winapp2.ini
+│                                    + seeds AnalysisStore + journal
+├── IAppSettingsProvider.cs         abstraction over AppSettings
+├── OperationsHost.cs               owns analysis store, journal, executor
+│                                    + planner + whitelist
+└── OperationsHost.cs tests          DI graph validation
+```
+
+Plus:
+- `IAnalysisStore` / `JsonAnalysisStore` — analysis snapshot
+- `IDeleteJournal` / `JsonDeleteJournal` — append-only log
+- `IFileLastScanCache` / `FileLastScanCache` — fast incremental scan
+- `IPlanner` / `PlanDeduplicator` — folder/file dedup
+- `IBatchExecutor` / `BatchExecutor` — orchestration
+- `IWinapp2Analyzer` — first-launch scan
+
+That's **15+ new files** of dependency-injected orchestration, plus the
+DI container package.
+
+### What the WPF branch has today (the baseline)
+
+| Layer | State |
+|---|---|
+| DI container | � none — all services are instantiated directly or static |
+| `AppSettings.Instance` global singleton | ✅ still everywhere (SettingsPageViewModel, CleanerPageViewModel, CustomPageViewModel, CleaningService) |
+| `IAppSettingsProvider` abstraction | ❌ doesn't exist — every caller reads `AppSettings.Instance.X` directly |
+| Composition root | ❌ none — `App.OnStartup` wires `IBrowserDetectionService` and `IDialogService` as default ctors |
+| JsonAnalysisStore / IDeleteJournal | ❌ don't exist — scans live in CleanerPageViewModel's memory only |
+| IBatchExecutor / IPlanner | ❌ CleaningService does its own orchestration inline |
+
+### Round 5 scope options
+
+| Option | Scope | Behaviour change | Risk | Effort |
+|---|---|---|---|---|
+| **A. Minimal DI** | Cherry-pick `IAppSettingsProvider` only. Convert `AppSettings.Instance` callsites to `IAppSettingsProvider.Settings`. No new DI container — default ctor wires the singleton provider. | ✅ Settings become mockable in tests (no `AppSettings.Instance` singleton reach-through). ❌ No journal, no plan, no scan-cache. | Low | Medium |
+| **B. Full DI + IAppSettingsProvider + analysis store + journal** | Pick Options/A + pick Options/Analysis (`IAnalysisStore` + `IDeleteJournal`) + pick `IBatchExecutor`/`IPlanner`. Add `Microsoft.Extensions.DependencyInjection`. Convert callers to constructor inject. | ✅ All Operations-layer abstractions used. ❌ CleanerPageViewModel still does inline scan instead of using `IBatchExecutor` (huge rewrite). | High | Very High |
+| **C. Full WinForms cherry-pick + consume** | Pick Options/Bootstrapping + `OperationsHost` + `FluentCleanerBootstrapper` + everything in B. Refactor CleanerPageViewModel to use `IBatchExecutor` for everything (scan / execute). | ✅ Behavior equivalent to WinForms Modern branch (full DI, snapshot, journal, plan). ❌ Largest diff in this branch — touches every page VM. | Highest | Massive |
+
+### What we ACTUALLY need
+
+Looking at our current WPF state:
+- ✅ CleaningService uses 4 FileSystem interfaces (Round 1+3 done)
+- ✅ CleaningService uses IFolderWhitelist (Round 4.1 done)
+- ❌ CleanerPageViewModel does inline scan with `Winapp2Parser.ParseFileAsync` directly — no composition
+- ❌ AppSettings.Instance scattered in 4+ files — hard to test
+
+The **minimum useful** Round 5 is to **make Settings mockable** (Option A), so test code can fake a config without writing JSON files. That alone unblocks 80% of the testing benefit.
+
+The **full WinForms parity** (Options B/C) brings features we don't currently need — snapshot, journal, plan, executor. We don't have a use case for those in our WPF UI (single shot clean, no incremental scan, no journal viewer).
+
+---
+
+## Decision
+
+**Recommend Option A — Minimal DI** (`IAppSettingsProvider` only).
+
+Rationale:
+1. **Highest value / lowest risk ratio**: Settings becomes mockable, the
+   test suite can stop depending on `AppSettings.Instance`'s global
+   state. Every existing test that snapshots/restores `GlobalExclusions`
+   goes away.
+2. **Additive**: no behavior change, no caller churn beyond `AppSettings.Instance.X`
+   → `IAppSettingsProvider.Settings.X`.
+3. **Leaves Options B/C for later**: nothing in the design prevents
+   adding `Microsoft.Extensions.DependencyInjection` and the WinForms
+   abstractions in a separate commit if a real feature needs them.
+
+Why NOT Options B/C now:
+- CleanerPageViewModel doesn't currently use snapshots, journals, or plans.
+  Adding the WinForms orchestration layer without a real consumer creates
+  dead code (ADR-002 SRP violation — abstractions without callers).
+- The WPF branch's `CleanerPage` model is single-shot — user clicks
+  "Analyze" → file list populates. WinForms Modern has the same flow
+  but adds an incremental-scan UI; that's a feature, not architecture.
+- Massive refactor risk: touching every VM + the composition root +
+  every existing test that fakes `AppSettings.Instance` → all break,
+  need re-doing. We'd lose the 231-test stability we just built.
+
+---
+
+## Implementation plan (Option A — 3 commits)
+
+### 5.1 Pick `IAppSettingsProvider` from WinForms (~3 commits)
+
+- Cherry-pick `IAppSettingsProvider.cs` + tests
+- `AppSettings` already implements the interface (`Public Xxx { get; set; }`
+  on the singleton — needs minor method shims if WinForms signature
+  differs)
+- Production ctor wires `new AppSettingsProvider(AppSettings.Instance)`
+- Tests ctor wires a fake
+
+### 5.2 Convert callers (~4 commits)
+
+- `SettingsPageViewModel` — read/write via `IAppSettingsProvider.Settings`
+- `CleanerPageViewModel` — same
+- `CustomPageViewModel` — same (if it touches settings)
+- `CleaningService` — uses `IAppSettingsProvider.Settings.GlobalExclusions`
+  if it currently reads `AppSettings.Instance.GlobalExclusions` (it does in
+  `BuildExclusions`)
+
+### 5.3 Tests + ADR + commit
+
+- Drop the `AppSettingsFixture` snapshot dance in favor of `FakeSettingsProvider`
+- Add `IAppSettingsProviderTests` (Core) for the abstraction's contract
+- 5.4 commit closes the round
+
+---
+
+## Out of scope (deferred to a later round if a feature needs them)
+
+- ❌ `Microsoft.Extensions.DependencyInjection` container — no real consumer today
+- ❌ `IAnalysisStore` / `IDeleteJournal` — no snapshot/journal use case in WPF UI
+- ❌ `IBatchExecutor` / `IPlanner` / `IWinapp2Analyzer` — CleanerPageViewModel does inline scan, no benefit
+- ❌ `OperationsHost` — composition root for the above
+- ❌ `FluentCleanerBootstrapper` — only useful when we consume those abstractions
+- ❌ `Microsoft.Extensions.Hosting` — overkill for a single-Window app
+
+## Migration status (after this commit — Option A)
+
+| Layer | Status |
+|---|---|
+| FileSystem (Round 1) | ✅ |
+| Data layer (Round 2) | ✅ |
+| **CleaningService uses FileSystem (Round 3)** | ✅ |
+| Scanning layer (Round 4) | ✅ |
+| **IAppSettingsProvider (Round 5 — Option A)** | ✅ (this commit) |
+| Full DI + OperationsHost (Round 5 — Option B/C) | 🟡 deferred |
+
+---
+
+## Verification
+
+- `dotnet build` → 0 errors
+- `dotnet test` → 231 Core + WPF, all passing
+- Pre-existing `AppSettingsFixture` tests can be simplified to use
+  the fake `IAppSettingsProvider` directly
+- No behavior change in production — same JSON files, same load semantics,
+  just an extra interface in front of the existing singleton
