@@ -254,11 +254,18 @@ public class CleaningService
             .Where(p => !_whitelist.IsProtected(p))
             .ToList();
 
-        // Build EntryInfo list for the batch remover. The size field
-        // is informational — the remover computes its own BytesFreed from
-        // its deletion method (robocopy / RmDir / etc.). GetEntry is fast
-        // (single FileAttributes call) so we don't cache.
-        var entries = paths.Select(p => _stats.GetEntry(p)).ToList();
+        // Round 4.2: folder-first delete order (ADR-003 §7, 2x user
+        // feedback). The old inline loop iterated FilesToDelete in
+        // whatever order Analyze queued them; if a folder Entry had
+        // sibling file Entries, the file deletes ran first and could
+        // fail because the parent tool had the file locked. The fix:
+        // partition into directories + files and delete dirs first via
+        // IBatchRemover.DeleteAsync per group, then files.
+        var directoryPaths = paths.Where(p => IsDirectoryPath(p)).ToList();
+        var filePaths      = paths.Where(p => !IsDirectoryPath(p)).ToList();
+
+        var dirEntries = directoryPaths.Select(p => _stats.GetEntry(p)).ToList();
+        var fileEntries = filePaths     .Select(p => _stats.GetEntry(p)).ToList();
 
         // Forward per-file progress through the remover. The remover's
         // IProgress<DeleteProgress> reports Done/Total/CurrentPath; we
@@ -271,11 +278,23 @@ public class CleaningService
                     ? ""
                     : ResourceService.Fmt("Prog_Deleted", p.CurrentPath)));
 
-        // File.Delete loop -> IBatchRemover.DeleteAsync.
-        // The remover handles locked files, retries, and progress
-        // reporting internally; we just project the result back.
-        var summary = await _batchRemover.DeleteAsync(
-            entries, DeleteOptions.Default, fileProgress, token);
+        // Delete directories first — one robocopy /MIR pass per dir
+        // catches everything inside in a single shot. Then files. The
+        // remover's DeleteSummary is aggregated across the two calls.
+        var dirSummary = await _batchRemover.DeleteAsync(
+            dirEntries, DeleteOptions.Default, fileProgress, token);
+        var fileSummary = await _batchRemover.DeleteAsync(
+            fileEntries, DeleteOptions.Default, fileProgress, token);
+
+        var summary = new DeleteSummary
+        {
+            DeletedCount      = dirSummary.DeletedCount + fileSummary.DeletedCount,
+            BytesFreed        = dirSummary.BytesFreed + fileSummary.BytesFreed,
+            FailedCount       = dirSummary.FailedCount + fileSummary.FailedCount,
+            SkippedProtectedCount = dirSummary.SkippedProtectedCount + fileSummary.SkippedProtectedCount,
+            Cancelled         = dirSummary.Cancelled || fileSummary.Cancelled,
+            Failures          = dirSummary.Failures.Concat(fileSummary.Failures).ToList(),
+        };
 
         // Registry: still inline (no Round-1 abstraction for it; the
         // registry walk lives in Operations.Scanning which is Round 4).
@@ -411,6 +430,13 @@ public class CleaningService
 
     // True when the path sits under one of the whitelist prefixes
     private bool IsProtected(string path) => _whitelist.IsProtected(path);
+
+    // Round 4.2: helper for the directory-first delete order.
+    // Delegates to IEntryStatistics — same source of truth the
+    // analyzer used at scan time, so a path classified as a file at
+    // scan won't accidentally be sent to robocopy /MIR.
+    private bool IsDirectoryPath(string path) =>
+        _stats.GetEntry(path).IsDirectory;
 
     // Splits "HKCU\Software\Foo" into ("HKCU", "Software\Foo").
     private static (string hive, string subKey) SplitHiveSubKey(string path)

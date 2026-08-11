@@ -171,10 +171,17 @@ public class CleaningServiceTests
     [Fact]
     public async Task CleanAsync_delegates_to_IBatchRemover_and_sums_registry_count()
     {
+        // Round 4.2: directories first, then files — 2 remover calls.
+        // PerCallResult: 1st call (empty dir partition) reports 0 deletes,
+        // 2nd call (3 files) reports 3 deletes. The CleaningService then
+        // sums them (0 + 3 = 3) for the return value.
         var batchRemover = new FakeBatchRemover
         {
-            DeletedCount = 3,
-            BytesFreed   = 1024,
+            PerCallResult = n => new DeleteSummary
+            {
+                DeletedCount = n,                 // dir pass -> 0, file pass -> 3
+                BytesFreed   = n * 1024 / 3,      // arbitrary scaling for sum test
+            },
         };
         var svc = NewService(new FakePathLister(), new FakeEntryStatistics(), batchRemover, new FakeEmptyDirectoryPruner());
 
@@ -190,7 +197,9 @@ public class CleaningServiceTests
 
         count.Should().Be(3);
         bytes.Should().Be(1024);
-        batchRemover.Calls.Should().ContainSingle();
+        batchRemover.Calls.Should().HaveCount(2);
+        batchRemover.Calls[0].Should().BeEmpty();
+        batchRemover.Calls[1].Should().HaveCount(3);
     }
 
     [Fact]
@@ -320,10 +329,15 @@ public class CleaningServiceTests
         };
         await svc.CleanAsync(scan);
 
-        // batch.Calls should contain ONLY the non-whitelisted path.
-        batch.Calls.Should().HaveCount(1);
-        batch.Calls[0].Should().HaveCount(1);
-        batch.Calls[0][0].Path.Should().Be(@"c:\users\me\app\cache.tmp");
+        // batch.Calls should contain ONLY the non-whitelisted path. Round
+        // 4.2 splits deletes into dirs + files — both partitions have
+        // only the file that survived the whitelist, so the first call
+        // is the dir pass (empty list) and the second is the file pass
+        // (1 item).
+        batch.Calls.Should().HaveCount(2);
+        batch.Calls[0].Should().BeEmpty();
+        batch.Calls[1].Should().HaveCount(1);
+        batch.Calls[1][0].Path.Should().Be(@"c:\users\me\app\cache.tmp");
     }
 
     [Fact]
