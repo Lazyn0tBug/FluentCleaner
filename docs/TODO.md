@@ -145,6 +145,39 @@
 
 ---
 
+## Round 6 — CleanerPage performance optimization (WPF branch)
+
+**Status:** Draft design in `docs/OPTIMIZATION_CLEANERPAGE.md`. Awaiting user confirmation before any code lands.
+**Branch:** `feature/round-6-cleanerpage-optimization` (cut from `feature/round-5-di` after design sign-off).
+
+**Goal:** first category visible < 1 s, file counts immediate, sizes lazy, whitelist O(segments) when user-customizable whitelist lands.
+
+**Phased plan:**
+
+| Round | Scope | Effort |
+|---|---|---|
+| **6.1** Quick wins: per-category SelectAll/None verify, category checkboxes, defer size calc | UI plumbing + cheap wins | ~½ day |
+| **6.2** Incremental by-category pipeline + cancellation token plumbing | Structural change to `LoadWinapp2Async`; `CleaningService.AnalyzeAsync` returns streaming result | ~1–2 days |
+| **6.3** PathTrie (deferred) | Only when user-customizable whitelist lands (ADR §Consequences) | TBD |
+
+**Additional suggestions captured in the design doc:**
+- S1: Parallel INI parsing (`Task.WhenAll` over multiple databases) — freeby in 6.2
+- S2: Stream results into UI (`IAsyncEnumerable<ScanResultLine>`)
+- S3: Batch SelectedEntries writes (debounced 250 ms dispatcher)
+- S4: Cache `DetectionService.IsInstalled` per entry
+- S5: StatusText coalescing
+- S6: Cancel token threading (already in 6.2 scope)
+
+**Open questions (user's call):**
+1. Per-category SelectAll/None repro?
+2. Auto-select first category on load (settings toggleable, default on)?
+3. Size visibility: during-compute vs only-after?
+4. PathTrie: now or later (recommendation: later)?
+
+**Verification each round:** build 0 errors, ≥ current 268 tests green, manual timing on bundled DB, DI smoke test unchanged.
+
+---
+
 ## Phase 11+ — Logic layer separation (architecture/logic-layer branch, v0.2+)
 
 **User's framing** (2026-08-04 discussion): WinForms service code is tied to UI types and in-memory state. Future webview migration needs Logic to be independent. Proposed 4-layer cake (UI / Logic / Domain / DataAccess), with Domain types as the boundary contract.
