@@ -488,3 +488,94 @@ wall time).
 | Bench fixture cleanup races | `try { Directory.Delete } catch { }` swallows OS-level reclamation race; Document only |
 | `entryThrew` in `BatchExecutor.cs` (CS0219, pre-existing) | Tracked, not in L-5 scope |
 | CA1420 warnings on remaining `[DllImport]` sites | Compile-time only; will clear when full `[LibraryImport]` migration lands |
+
+---
+
+## [Unreleased] — CleanerPage performance optimization (Round 6, WPF branch)
+
+**Branch:** `feature/round-6-cleanerpage-optimization`
+**Status:** ship-ready. 4 commits (design doc + 6.1, 6.2, 6.3), 268/268 tests green.
+**Design doc:** [`docs/OPTIMIZATION_CLEANERPAGE.md`](OPTIMIZATION_CLEANERPAGE.md)
+**TODO entry:** [`docs/TODO.md` Round 6 section](TODO.md)
+
+Three rounds shipping together — they touch overlapping surfaces and
+the test data is shared, so committing them as one logical unit is
+cleaner than three independent commits.
+
+### Round 6.1 — UI plumbing
+
+- **`CleanerCategoryViewModel.IsSelected`** ObservableProperty. The
+  category-level master checkbox. Toggling it propagates to every
+  entry via `partial void OnIsSelectedChanged`; `[...]` menu's
+  SelectAll/SelectNone/SelectDefaults now flow through `IsSelected` so
+  the checkbox and per-entry state stay in sync. `SetIsSelectedSilent`
+  uses direct backing-field writes (with MVVMTK0034 suppressed) to
+  bypass the propagation when we want to set the visual state without
+  overwriting entries.
+- **First category auto-selected on fresh load** (no saved selection)
+  and auto-expanded. `RebuildCategories` sets the aggregate checkbox
+  to "all entries selected" after entries are populated, before the
+  auto-select-first logic fires (which DOES propagate).
+- **`ScanResult.SizeByFile`** (Dictionary<string,long>) populated.
+  **`SizeProgress`** record added. **`ICleaningService.AnalyzeAsync`**
+  gains `IProgress<SizeProgress>?` parameter.
+- **`ScanResultLine`** converted from `record` to `ObservableObject`
+  class (records' positional params are init-only — couldn't update
+  `Size` live). VM caches `_entryToLine` dict; `SizeProgress` callback
+  updates the matching line's `Size` live.
+- **`RefreshVisibleResultLines`** rebuilds ResultLines from
+  `_entryToLine`, filtered by `category.IsSelected`. Toggling a
+  category checkbox re-renders the cached results instantly, no
+  re-scan.
+- **`AnalyzeCategoryAsync`** now scans ALL entries in the category
+  regardless of `IsSelected` (per user's clarified vision: "未选择
+  的内容也会扫描和计算，但不渲染").
+
+### Round 6.2 — Structural
+
+- **Parallel INI parsing** (`S1`): `LoadWinapp2Async` uses
+  `Task.WhenAll(filePaths.Select(p => _parser.ParseFileAsync(p)))`
+  instead of sequential `foreach await`.
+- **Per-category pipeline**: `RebuildCategories` splits into
+  `BuildSingleCategory` (pure builder) + sync `RebuildCategories`
+  (search path) + async `StreamBuildCategoriesAsync` (initial-load
+  path). The async variant yields to the dispatcher
+  (`DispatcherPriority.Background`) between categories so the first
+  one renders before the rest finish building. Without yielding,
+  all 21 categories would land in one frame and the user would wait
+  the full rebuild time before seeing anything.
+- **Single-flight cancellation** (`BeginScan()` helper): cancels any
+  in-flight scan/clean and starts a new one. Replaces 5 sites of
+  inline `using var cts = new ...; _cts = cts;`. Clicking Analyze on
+  Category B while Category A is running now cancels A cleanly
+  (previously a no-op via `if (IsBusy) return;`).
+
+### Round 6.3 — Coalescing
+
+- **Debounced `SelectedEntries` writes** (`S3`): `RequestSaveSelection()`
+  schedules a 250 ms `DispatcherTimer`; the timer's Tick handler fires
+  one `.Save()` call. In-memory `SelectedEntries` updates
+  synchronously (callers read the latest state immediately); only the
+  disk write is deferred. `FlushSaveSelection()` retained for shutdown
+  paths. **Before:** 1,200-entry "Select None" = 1,200 synchronous disk
+  writes. **After:** one.
+- **StatusText coalescing** (`S5`): `RequestStatusText(text)` writes
+  `_pendingStatusText` and schedules a 50 ms timer; latest wins.
+  7 `Progress<string>(msg => StatusText = msg)` sites updated.
+
+### Tests
+
+- 268/268 green (Core 220 + 1 skip; WPF 47).
+- No new tests this round: the existing WPF suite covers the
+  scan/clean flow; the new behavior is additive (extra `IProgress`
+  param defaults to null, so legacy callers behave identically; debounce
+  timers just delay the same writes).
+
+### Deferred (not in this ship)
+
+- **S4** — `DetectionService.IsInstalled` cache. ETW tick invalidation
+  adds complexity. Worth pursuing only if startup measurements show
+  it's a hot path.
+- **6.3 PathTrie** — explicit decision to defer until the
+  user-customizable whitelist ships (see design doc). The current 21-
+  prefix whitelist is small enough that linear scan wins.
