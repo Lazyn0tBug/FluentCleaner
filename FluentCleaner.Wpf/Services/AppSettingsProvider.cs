@@ -1,6 +1,6 @@
 using FluentCleaner.Services;
 
-namespace FluentCleaner.Operations.Bootstrapping;
+namespace FluentCleaner.Services;
 
 // Production IAppSettingsProvider: a thin adapter around the existing
 // AppSettings singleton (Round 2 JsonSettingsStore). Keeps the JSON-
