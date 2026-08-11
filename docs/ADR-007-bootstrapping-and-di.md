@@ -95,6 +95,14 @@ Why NOT Options B/C now:
   every existing test that fakes `AppSettings.Instance` → all break,
   need re-doing. We'd lose the 231-test stability we just built.
 
+### File placement (Round 5.1)
+
+| File | Location | Why |
+|---|---|---|
+| `IAppSettingsProvider.cs` (interface) | **`FluentCleaner.Core/Operations/Bootstrapping/`** | Host-agnostic abstraction; matches WinForms's placement; future headless CLI host can implement it. |
+| `AppSettingsProvider.cs` (production adapter) | **`FluentCleaner.Wpf/`** | Knows about the concrete `FluentCleaner.Services.AppSettings`. Stays next to its dependency, not in Core (which shouldn't reference Wpf project). |
+| `AppSettings.cs` (concrete POCO) | **`FluentCleaner.Wpf/`** — UNCHANGED | Pure POCO but already in Wpf project; no UI deps but no cross-project need to move it. Moving it would inflate the diff for no WPF benefit (no consumer outside Wpf). |
+
 ---
 
 ## Implementation plan (Option A — 3 commits)
