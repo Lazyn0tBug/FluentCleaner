@@ -21,6 +21,7 @@ public static class CategoryResolver
             [3029] = new("Google Chrome", 90),
             [3030] = new("Thunderbird", 100),
             [3031] = new("Microsoft Store", 110),
+            [3032] = new("CCleaner Browser", 120),  // was dropped — restored: 21 entries in Winapp2.ini were silently falling through to "Other Applications"
             [3033] = new("Vivaldi", 130),
             [3034] = new("Brave", 140),
             [3035] = new("Opera GX", 150),
@@ -32,15 +33,21 @@ public static class CategoryResolver
             [3042] = new("WhatsApp", 210),
             [3043] = new("Norton Private Browser", 220),
             [3044] = new("Avira Secure Browser", 230),
-        }; // I removed a few rare codes (e.g. 3032, 3041), e.g. CCleaner Browser nobody needs that crap
+        };
 
     public static CategoryInfo TryMapLangSecRef(CleanerEntry entry)
     {
+        // Round 5.6 follow-up: removed the `Section` fallback. The bundled
+        // Winapp2.ini has 43 distinct Section values — most of them are
+        // bare browser names ("UC Web Browsef" with the typo, "Microsoft
+        // Outlook For Windows", 36 "<X> Web Browser" forks). Letting
+        // any non-empty Section become a top-level category creates
+        // noise in the UI without giving the user any grouping value
+        // (the entry sits alone in its "category"). Entries without a
+        // known LangSecRef fall into "Other Applications" — explicit and
+        // reviewable.
         if (entry.LangSecRef is int code && Categories.TryGetValue(code, out var category))
             return category;
-
-        if (!string.IsNullOrWhiteSpace(entry.Section))
-            return new CategoryInfo(entry.Section, 1000); // If we have a section, use that as the category, but put it after all the known LangSecRef categories.
 
         return new CategoryInfo("Other Applications", 2000);
     }
