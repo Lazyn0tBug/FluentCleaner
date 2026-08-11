@@ -74,6 +74,20 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
     private bool _suppressSave;                             // prevents N disk writes when SelectAll/SelectNone fires per-entry callbacks
     private CancellationTokenSource? _cts;                  // lives only during an active scan or clean; null = nothing running
 
+    // Round 6.3 (S3 + S5): debounce timers for batched disk writes
+    // (SelectedEntries) and batched UI updates (StatusText). Each timer
+    // resets on every input event; the actual write happens once the
+    // user pauses for the configured interval. Avoids:
+    //   - 1,200 disk writes when the user clicks "Select None" across
+    //     a populated category (every per-entry SaveSelection used to
+    //     hit the JSON file synchronously)
+    //   - UI thrash from per-entry status progress on long scans
+    private System.Windows.Threading.DispatcherTimer? _saveDebounceTimer;
+    private System.Windows.Threading.DispatcherTimer? _statusDebounceTimer;
+    private string _pendingStatusText = "";
+    private const int SaveDebounceMs    = 250;   // batched disk writes
+    private const int StatusDebounceMs  = 50;    // batched UI updates
+
     // Round 6.2c: cancel any in-flight scan/clean and start a new one.
     // Single-flight semantics — clicking Analyze on a different category
     // (or hitting Cancel, then Analyze) cancels the previous operation
@@ -445,7 +459,7 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
         try
         {
             var scannedBytes          = _lastScan.Sum(r => r.TotalBytes);
-            (removed, freedBytes)     = await CleanResultsAsync(_lastScan.ToList(), new Progress<string>(msg => StatusText = msg), cts.Token);
+            (removed, freedBytes)     = await CleanResultsAsync(_lastScan.ToList(), new Progress<string>(msg => RequestStatusText(msg)), cts.Token);
             var skippedBytes          = scannedBytes - freedBytes;
 
             _lastScan.Clear();
@@ -537,7 +551,7 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
         try
         {
             var result = await AnalyzeEntryInternalAsync(entryVm.Entry,
-                new Progress<string>(msg => StatusText = msg), keepDetailSelection: true, sizeProgress: null, cts.Token);
+                new Progress<string>(msg => RequestStatusText(msg)), keepDetailSelection: true, sizeProgress: null, cts.Token);
 
             StatusText = ResourceService.Fmt("St_EntryScanned", entryVm.Name, result.FilesToDelete.Count, result.RegistryToDelete.Count);
             UpdateTotalsFromLastScan();
@@ -565,7 +579,7 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
 
         try
         {
-            var result = await EnsureEntryScanAsync(entryVm, new Progress<string>(msg => StatusText = msg));
+            var result = await EnsureEntryScanAsync(entryVm, new Progress<string>(msg => RequestStatusText(msg)));
 
             if (result.FilesToDelete.Count == 0 && result.RegistryToDelete.Count == 0)
             {
@@ -573,7 +587,7 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
                 return;
             }
 
-            var (removed, freedBytes) = await _cleaner.CleanAsync(result, new Progress<string>(msg => StatusText = msg), cts.Token);
+            var (removed, freedBytes) = await _cleaner.CleanAsync(result, new Progress<string>(msg => RequestStatusText(msg)), cts.Token);
             RemoveScanResult(result);
             entryVm.SizeText = "";
 
@@ -645,7 +659,7 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
         IsBusy             = true;
         SelectedResultLine = null;
         StatusText         = ResourceService.Fmt("St_CategoryCleaning", categoryVm.Name);
-        var progress       = new Progress<string>(msg => StatusText = msg);
+        var progress       = new Progress<string>(msg => RequestStatusText(msg));
 
         try
         {
@@ -1055,15 +1069,77 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
             cat.IsExpanded = value;
     }
 
-    private void SaveSelection()
+    // Round 6.3 (S3): debounced entry point. The 1,200-entry "Select None"
+    // click would fire 1,200 SaveSelection calls; this collapses them
+    // to one disk write after the user pauses for SaveDebounceMs.
+    //
+    // The caller is responsible for updating the in-memory SelectedEntries
+    // set BEFORE calling this (either full re-snapshot from Categories
+    // or targeted add/remove). We just schedule the disk write.
+    private void RequestSaveSelection()
     {
         if (_suppressSave) return;
+
+        if (_saveDebounceTimer is null)
+        {
+            _saveDebounceTimer = new System.Windows.Threading.DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(SaveDebounceMs),
+            };
+            _saveDebounceTimer.Tick += (_, _) =>
+            {
+                _saveDebounceTimer?.Stop();
+                _appSettings.Settings.Save();
+            };
+        }
+        _saveDebounceTimer.Stop();
+        _saveDebounceTimer.Start();
+    }
+
+    // Round 6.3 (S5): coalesce rapid StatusText updates. Scan/Analyze
+    // fires many short-lived progress messages; without coalescing the
+    // status bar repaints dozens of times per second. The latest text
+    // wins — we just overwrite pending text on every call.
+    private void RequestStatusText(string text)
+    {
+        _pendingStatusText = text;
+
+        if (_statusDebounceTimer is null)
+        {
+            _statusDebounceTimer = new System.Windows.Threading.DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(StatusDebounceMs),
+            };
+            _statusDebounceTimer.Tick += (_, _) =>
+            {
+                _statusDebounceTimer?.Stop();
+                StatusText = _pendingStatusText;
+            };
+        }
+        _statusDebounceTimer.Stop();
+        _statusDebounceTimer.Start();
+    }
+
+    private void FlushSaveSelection()
+    {
+        // Force-flush used by shutdown paths. Skips the debounce.
+        _saveDebounceTimer?.Stop();
         _appSettings.Settings.SelectedEntries = Categories
             .SelectMany(c => c.Entries)
             .Where(e => e.IsSelected)
             .Select(e => e.Name)
             .ToHashSet();
         _appSettings.Settings.Save();
+    }
+
+    private void SaveSelection()
+    {
+        // Pre-Round 6.3 callers used SaveSelection() directly. They now go
+        // through FlushSaveSelection (immediate) for callers that want
+        // a synchronous write (e.g. shutdown). Most paths now use
+        // RequestSaveSelection (debounced) — see lines that subscribe
+        // to per-entry IsSelected changes.
+        FlushSaveSelection();
     }
 
     // Single-entry save, in think this is the only correct way to persist a checkbox toggle
@@ -1085,8 +1161,12 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
         if (entry.IsSelected) selected.Add(entry.Name);
         else                  selected.Remove(entry.Name);
 
+        // Round 6.3 (S3): in-memory update happens immediately so
+        // subsequent reads see the latest state; the actual disk write
+        // is debounced (RequestSaveSelection) so 1,200 quick toggles
+        // coalesce into one .Save() call.
         _appSettings.Settings.SelectedEntries = selected;
-        _appSettings.Settings.Save();
+        RequestSaveSelection();
     }
 }
 
