@@ -97,11 +97,34 @@ Why NOT Options B/C now:
 
 ### File placement (Round 5.1)
 
+After review: **all three files live in `FluentCleaner.Wpf/`**.
+
+Originally proposed Core for the interface (WinForms pattern). Round 5.1
+attempted to mirror that — failed to compile because the interface
+references `AppSettings` (a WPF concrete POCO) and Core has no
+reference to Wpf. Three options considered:
+
+1. Move AppSettings.cs to Core (clean but gratuitous diff)
+2. Define a separate `IAppSettings` interface in Core with 25 properties
+3. **Keep everything in Wpf** (interface + adapter + AppSettings all live
+   together)
+
+Option 3 chosen: there's no Core consumer today — the interface's
+"host-agnostic" benefit only matters if a non-WPF host (CLI, headless
+test) ever needs it. Splitting files across projects adds cross-project
+coupling for zero current benefit. WinForms's `Operations/Bootstrapping/`
+namespace is fine *for WinForms* because their Core project pulls in
+the interface's dep. Our Core doesn't have an analog dep.
+
 | File | Location | Why |
 |---|---|---|
-| `IAppSettingsProvider.cs` (interface) | **`FluentCleaner.Core/Operations/Bootstrapping/`** | Host-agnostic abstraction; matches WinForms's placement; future headless CLI host can implement it. |
-| `AppSettingsProvider.cs` (production adapter) | **`FluentCleaner.Wpf/`** | Knows about the concrete `FluentCleaner.Services.AppSettings`. Stays next to its dependency, not in Core (which shouldn't reference Wpf project). |
-| `AppSettings.cs` (concrete POCO) | **`FluentCleaner.Wpf/`** — UNCHANGED | Pure POCO but already in Wpf project; no UI deps but no cross-project need to move it. Moving it would inflate the diff for no WPF benefit (no consumer outside Wpf). |
+| `IAppSettingsProvider.cs` | `FluentCleaner.Wpf/Services/` | One consumer (the adapter). No reason to be in Core. |
+| `AppSettingsProvider.cs` | `FluentCleaner.Wpf/Services/` | Adapter — next to its dep. |
+| `AppSettings.cs` | `FluentCleaner.Wpf/Services/` — UNCHANGED | Pure POCO already in Wpf. |
+
+If a future Core consumer (CLI host, headless test) materializes, move
+both files to `Operations/Bootstrapping/` then — that's a future
+refactor with a concrete consumer.
 
 ---
 
