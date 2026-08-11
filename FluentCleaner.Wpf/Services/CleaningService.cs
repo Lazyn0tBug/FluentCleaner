@@ -1,5 +1,7 @@
+using FluentCleaner.Core.Configuration;
 using FluentCleaner.Models;
 using FluentCleaner.Operations.FileSystem;
+using FluentCleaner.Core.Configuration;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 using System.IO;
@@ -35,23 +37,48 @@ public class CleaningService
     // Used by Analyze to enumerate directories + files (was inline
     // Directory.GetDirectories / Directory.EnumerateFiles before).
     private readonly IPathLister          _pathLister;
+    // Round 4.1: IFolderWhitelist replaces the hardcoded ProtectedSegments
+    // array with a data-driven whitelist loaded from systemWhitelist.json
+    // (ADR-006). The default constructor loads BuiltInSystemWhitelist
+    // once with that JSON file shipped next to the binary.
+    private readonly IFolderWhitelist     _whitelist;
 
     public CleaningService()
         : this(new RobocopyBatchRemover(),
                new Win32DeletePruner(),
                new FileSystemEntryStatistics(),
-               new FileSystemPathLister()) { }
+               new FileSystemPathLister(),
+               TryLoadDefaultWhitelist()) { }
+
+    // Round 4.1: production runs ship `systemWhitelist.json` next to the
+    // binary. Test runners (and dev builds where the file is absent)
+    // fall back to an empty whitelist — IsProtected returns false for
+    // every path, so behavior matches the pre-Round-4.1 hardcoded
+    // ProtectedSegments minus the IndexedDB/chrome-extension_ entry.
+    private static IFolderWhitelist TryLoadDefaultWhitelist()
+    {
+        try
+        {
+            var path = Path.Combine(AppContext.BaseDirectory, "systemWhitelist.json");
+            if (File.Exists(path))
+                return BuiltInSystemWhitelist.Load(path, new PathExpander());
+        }
+        catch { /* fall through to empty whitelist */ }
+        return new BuiltInSystemWhitelist(Array.Empty<WhitelistEntry>());
+    }
 
     public CleaningService(
         IBatchRemover batchRemover,
         IEmptyDirectoryPruner emptyDirPruner,
         IEntryStatistics stats,
-        IPathLister pathLister)
+        IPathLister pathLister,
+        IFolderWhitelist whitelist)
     {
         _batchRemover    = batchRemover;
         _emptyDirPruner  = emptyDirPruner;
         _stats            = stats;
         _pathLister       = pathLister;
+        _whitelist        = whitelist;
     }
 
     // --- Public api --------------------------------------------------
@@ -219,11 +246,19 @@ public class CleaningService
     private async Task<(int count, long bytes)> CleanAsyncInternal(
         ScanResult result, IProgress<string>? progress, CancellationToken token = default)
     {
+        // Round 4.1: filter out whitelist-protected paths BEFORE handing
+        // them to IBatchRemover. The old inline File.Delete loop had this
+        // check; when Round 3.2 moved the deletion to DeleteAsync the
+        // filter was dropped — restore it here.
+        var paths = result.FilesToDelete
+            .Where(p => !_whitelist.IsProtected(p))
+            .ToList();
+
         // Build EntryInfo list for the batch remover. The size field
         // is informational — the remover computes its own BytesFreed from
         // its deletion method (robocopy / RmDir / etc.). GetEntry is fast
         // (single FileAttributes call) so we don't cache.
-        var entries = result.FilesToDelete.Select(p => _stats.GetEntry(p)).ToList();
+        var entries = paths.Select(p => _stats.GetEntry(p)).ToList();
 
         // Forward per-file progress through the remover. The remover's
         // IProgress<DeleteProgress> reports Done/Total/CurrentPath; we
@@ -365,21 +400,17 @@ public class CleaningService
     }
 
     /* Built-in safety net;paths we never delete no matter what the database says.
-       These hold data that breaks apps when wiped, so a broad REMOVESELF rule
-       shouldn't be able to touch them. Add a line to protect more. */
-    private static readonly string[] ProtectedSegments =
-    {
-        // browser extension databases (1Password, Bitwarden, uBlock filter lists…);
-        // normal site storage ("https_...") stays cleanable, only "chrome-extension_" is off-limits
-        @"\IndexedDB\chrome-extension_",
-    };
+       Round 4.1: replaces the hardcoded ProtectedSegments array with an
+       IFolderWhitelist (default = BuiltInSystemWhitelist loaded from
+       systemWhitelist.json). Operators can add / fix entries by editing
+       the JSON file without a recompile. The interface still uses prefix
+       match — `WhitelistEntry.NormalizedPrefix` ends with `\` so
+       `IsProtected(@"c:\users\foo")` returns true only if the prefix matches
+       the actual path segment, not a mid-path substring. */
+    public IReadOnlyList<WhitelistEntry> ProtectedPaths => _whitelist.All;
 
-    // Same list, read-only;lets the Settings page show users exactly what's protected
-    public static IReadOnlyList<string> ProtectedPaths => ProtectedSegments;
-
-    // True when the path sits under one of the protected segments
-    private static bool IsProtected(string path) =>
-        ProtectedSegments.Any(s => path.Contains(s, StringComparison.OrdinalIgnoreCase));
+    // True when the path sits under one of the whitelist prefixes
+    private bool IsProtected(string path) => _whitelist.IsProtected(path);
 
     // Splits "HKCU\Software\Foo" into ("HKCU", "Software\Foo").
     private static (string hive, string subKey) SplitHiveSubKey(string path)

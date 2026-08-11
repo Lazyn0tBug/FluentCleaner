@@ -7,6 +7,24 @@ using Xunit;
 
 namespace FluentCleaner.Wpf.Tests.Services;
 
+// Simple test fake for IFolderWhitelist — Round 4.1 verifies the
+// whitelist injection path without depending on the full WinForms
+// BuiltInSystemWhitelist + systemWhitelist.json setup (which lives in
+// Core.Tests).
+internal sealed class FakeWhitelist : IFolderWhitelist
+{
+    public List<string> IsProtectedCalls { get; } = new();
+    public Func<string, bool>? OnIsProtected { get; set; }
+
+    public IReadOnlyList<WhitelistEntry> All { get; } = Array.Empty<WhitelistEntry>();
+
+    public bool IsProtected(string normalizedPath)
+    {
+        IsProtectedCalls.Add(normalizedPath);
+        return OnIsProtected?.Invoke(normalizedPath) ?? false;
+    }
+}
+
 // CleaningService tests. These close the Round 1 → Round 3.2 →
 // Round 3.2-followup loop by verifying the service is fully driven by
 // the four FileSystem abstractions it injects. The four fakes below
@@ -29,8 +47,10 @@ public class CleaningServiceTests
         FakePathLister pathLister,
         FakeEntryStatistics stats,
         FakeBatchRemover batchRemover,
-        FakeEmptyDirectoryPruner emptyDirPruner)
-        => new(batchRemover, emptyDirPruner, stats, pathLister);
+        FakeEmptyDirectoryPruner emptyDirPruner,
+        FakeWhitelist? whitelist = null)
+        => new(batchRemover, emptyDirPruner, stats, pathLister,
+               whitelist ?? new FakeWhitelist());
 
     // ----------------------------------------------------------------
     //  AnalyzeAsync
@@ -238,7 +258,85 @@ public class CleaningServiceTests
         var batch   = new FakeBatchRemover();
         var pruner  = new FakeEmptyDirectoryPruner();
 
-        var svc = new CleaningService(batch, pruner, stats, lister);
+        var svc = new CleaningService(batch, pruner, stats, lister, new FakeWhitelist());
         svc.Should().NotBeNull();
+    }
+
+    // ------------------------------------------------------------
+    //  Round 4.1 — IFolderWhitelist injection
+    // ------------------------------------------------------------
+
+    [Fact]
+    public async Task IsProtected_delegates_to_injected_whitelist()
+    {
+        // Round 4.1 replaces the hardcoded CleaningService.ProtectedSegments
+        // array with an injected IFolderWhitelist. The fake records every
+        // call so we can assert the call site invokes the interface.
+        var whitelist = new FakeWhitelist();
+        var svc = NewService(
+            new FakePathLister(),
+            new FakeEntryStatistics(),
+            new FakeBatchRemover(),
+            new FakeEmptyDirectoryPruner(),
+            whitelist);
+
+        var scan = new ScanResult { Entry = MakeEntry(), FilesToDelete = new List<string> { @"c:\users\me\app" } };
+        await svc.CleanAsync(scan);
+
+        whitelist.IsProtectedCalls.Should().Contain(@"c:\users\me\app");
+    }
+
+    [Fact]
+    public async Task IsProtected_short_circuits_when_whitelist_returns_true()
+    {
+        // If the whitelist matches, the file must NOT be deleted —
+        // the test runs a full clean with one whitelisted file and
+        // asserts the batch remover was called with zero files (only
+        // the non-whitelisted ones reach the remover).
+        var whitelist = new FakeWhitelist
+        {
+            // Production BuiltInSystemWhitelist does prefix-match; the
+            // fake mirrors that with StartsWith. `==` would miss the
+            // `c:\windows\system32\file.dll` subpath even though it's
+            // under the protected prefix.
+            OnIsProtected = p => p.StartsWith(@"c:\windows\system32"),
+        };
+        var batch = new FakeBatchRemover();
+        var svc = NewService(
+            new FakePathLister(),
+            new FakeEntryStatistics(),
+            batch,
+            new FakeEmptyDirectoryPruner(),
+            whitelist);
+
+        var scan = new ScanResult
+        {
+            Entry          = MakeEntry(),
+            FilesToDelete  = new List<string>
+            {
+                @"c:\users\me\app\cache.tmp",     // not whitelisted — must be deleted
+                @"c:\windows\system32\file.dll",  // whitelisted — must be skipped
+            },
+        };
+        await svc.CleanAsync(scan);
+
+        // batch.Calls should contain ONLY the non-whitelisted path.
+        batch.Calls.Should().HaveCount(1);
+        batch.Calls[0].Should().HaveCount(1);
+        batch.Calls[0][0].Path.Should().Be(@"c:\users\me\app\cache.tmp");
+    }
+
+    [Fact]
+    public void ProtectedPaths_exposes_injected_whitelist_entries()
+    {
+        var whitelist = new FakeWhitelist();
+        var svc = NewService(
+            new FakePathLister(),
+            new FakeEntryStatistics(),
+            new FakeBatchRemover(),
+            new FakeEmptyDirectoryPruner(),
+            whitelist);
+
+        svc.ProtectedPaths.Should().BeEmpty();
     }
 }
