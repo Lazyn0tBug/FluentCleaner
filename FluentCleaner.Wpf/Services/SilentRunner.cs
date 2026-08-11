@@ -10,15 +10,26 @@ namespace FluentCleaner.Services;
 // without UI. Called from App.OnStartup when the flag is detected; writes a
 // detailed log and exits. WPF version: uses Application.Current.Shutdown()
 // instead of WinUI's Application.Current.Exit().
-public static class SilentRunner
+//
+// Round 5.6: instance-based (was static). Takes IAppSettingsProvider via
+// ctor so settings reads come from the DI graph instead of the global
+// AppSettings.Instance. Registered as Singleton in App.xaml.cs.
+public class SilentRunner
 {
     private static readonly string LogFile = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
         "FluentCleaner", "auto.log");
 
-    public static async Task RunAsync(bool shutdown)
+    private readonly IAppSettingsProvider _appSettings;
+
+    public SilentRunner(IAppSettingsProvider appSettings)
     {
-        var paths = AppSettings.Instance.ResolveDatabasePaths().ToList();
+        _appSettings = appSettings;
+    }
+
+    public async Task RunAsync(bool shutdown)
+    {
+        var paths = _appSettings.Settings.ResolveDatabasePaths().ToList();
         if (paths.Count == 0)
             paths.Add(Path.Combine(AppContext.BaseDirectory, "Winapp2.ini"));
 
@@ -37,7 +48,7 @@ public static class SilentRunner
             .DistinctBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        var saved    = AppSettings.Instance.SelectedEntries;
+        var saved    = _appSettings.Settings.SelectedEntries;
         var selected = allEntries
             .Where(detection.IsInstalled)
             .Where(e => saved.Count > 0 ? saved.Contains(e.Name) : e.Default)
@@ -95,11 +106,11 @@ public static class SilentRunner
         Application.Current.Dispatcher.Invoke(() => Application.Current.Shutdown());
     }
 
-    private static async Task RunPostCleanTasksAsync()
+    private async Task RunPostCleanTasksAsync()
     {
-        if (!AppSettings.Instance.PostCleanEnabled) return;
+        if (!_appSettings.Settings.PostCleanEnabled) return;
 
-        var lines = AppSettings.Instance.PostCleanCommands
+        var lines = _appSettings.Settings.PostCleanCommands
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
         foreach (var line in lines)

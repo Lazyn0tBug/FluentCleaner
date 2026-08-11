@@ -174,7 +174,9 @@ public partial class CleanerPage : UserControl, ISearchablePage, IPageActions
     {
         try
         {
-            textBlock.Text = await AiExplainer.ExplainAsync(vm.Entry);
+            // Round 5.6: AiExplainer is now instance-based + DI. Resolve
+            // via the typed façade — same pattern Pages use.
+            textBlock.Text = await Bootstrap.Current.GetRequiredService<AiExplainer>().ExplainAsync(vm.Entry);
         }
         finally { /* dialog closes via the showTask await */ }
         await showTask;

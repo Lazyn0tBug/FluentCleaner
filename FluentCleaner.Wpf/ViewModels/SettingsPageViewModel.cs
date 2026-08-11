@@ -108,20 +108,8 @@ public partial class SettingsPageViewModel : ObservableObject
     // default provider over _appSettings.Settings. This keeps the
     // existing test path (`new SettingsPageViewModel()`) working while
     // every read in this VM goes through _appSettings.Settings.X.
-    public SettingsPageViewModel()
-        : this(new AppSettingsProvider(AppSettings.Instance)) { }
-
-    public SettingsPageViewModel(IAppSettingsProvider appSettings)
-    {
-        // Round 5.2: keep parameterless ctor for XAML compat (SettingsControl
-        // / etc); the IAppSettingsProvider overload is the DI path used
-        // by App.xaml.cs. Both call Refresh() — behavior identical
-        // because the underlying AppSettings singleton is shared.
-        // The injected path makes the SettingsPageViewModel mockable
-        // by tests that own their own IAppSettingsProvider.
-        _appSettings = appSettings;
-        Refresh();
-    }
+    // (Round 5.6: ctors now live near the AI section below — both
+    //  IAppSettingsProvider and AiExplainer are captured there.)
 
     // --- Theme ----------------------------------------------------------------
 
@@ -604,6 +592,31 @@ public partial class SettingsPageViewModel : ObservableObject
     private string _anthropicKey = "";
     private string _currentProvider = "Groq";
 
+    // Round 5.6: AiExplainer is now instance-based + DI. Captured
+    // here so TestKeyAsync doesn't have to reach through Bootstrap.
+    private readonly AiExplainer _aiExplainer;
+
+    // Round 5.6: AiExplainer injected via DI. Existing ctors (param-less
+    // + IAppSettingsProvider-only) wire a default provider over the
+    // singleton and resolve AiExplainer from Bootstrap.Current so the
+    // existing test path (`new SettingsPageViewModel()`) keeps working.
+    public SettingsPageViewModel()
+        : this(new AppSettingsProvider(AppSettings.Instance), AiExplainerFromBootstrap()) { }
+
+    public SettingsPageViewModel(IAppSettingsProvider appSettings)
+        : this(appSettings, AiExplainerFromBootstrap()) { }
+
+    public SettingsPageViewModel(IAppSettingsProvider appSettings, AiExplainer aiExplainer)
+    {
+        _appSettings  = appSettings;
+        _aiExplainer  = aiExplainer;
+        Refresh();
+    }
+
+    private static AiExplainer AiExplainerFromBootstrap() =>
+        Bootstrap.Current?.GetRequiredService<AiExplainer>()
+        ?? new AiExplainer(new AppSettingsProvider(AppSettings.Instance));
+
     // Called by the View's Loaded after wiring up the three key fields.
     public void LoadAiSettings()
     {
@@ -614,9 +627,21 @@ public partial class SettingsPageViewModel : ObservableObject
             ? _appSettings.Settings.AiProvider
             : "Groq";
         OnPropertyChanged(nameof(SelectedAiProvider));
+        OnPropertyChanged(nameof(CurrentApiKey));
         AiTestResult = "";
         AiTestResultVisibility = Visibility.Collapsed;
     }
+
+    // Round 5.6: derived property the View reads to populate the
+    // PasswordBox (PasswordBox.Password isn't bindable, so the View
+    // pulls the value on provider-change and on Loaded). Previously
+    // the View kept its own duplicate copy of these keys.
+    public string CurrentApiKey => _currentProvider switch
+    {
+        "OpenAI"    => _openAiKey,
+        "Anthropic" => _anthropicKey,
+        _           => _groqKey,
+    };
 
     // Saves whichever provider key the user just typed into the right slot,
     // then mirrors the change to AppSettings.
@@ -660,7 +685,7 @@ public partial class SettingsPageViewModel : ObservableObject
         // selection and immediately clicked Test, _currentProvider may
         // still reflect the previous selection (StashAiKey hasn't run
         // yet in that race window).
-        AiTestResult = await AiExplainer.TestKeyAsync(key, _appSettings.Settings.AiProvider);
+        AiTestResult = await _aiExplainer.TestKeyAsync(key, _appSettings.Settings.AiProvider);
     }
 
     public void SetAiProvider(string provider)
@@ -669,6 +694,7 @@ public partial class SettingsPageViewModel : ObservableObject
         _appSettings.Settings.AiProvider = provider;
         _appSettings.Settings.Save();
         OnPropertyChanged(nameof(SelectedAiProvider));
+        OnPropertyChanged(nameof(CurrentApiKey));
     }
 
     // ---- Module 8: IPageActions -------------------------------------

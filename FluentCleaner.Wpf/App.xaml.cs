@@ -71,7 +71,10 @@ public partial class App : Application
             // command) is done. Calling Shutdown() here would tear down the message
             // pump before RunAsync finishes, so the log would never be written and
             // the shutdown command would never run.
-            _ = SilentRunner.RunAsync(isShutdown);
+            //
+            // Round 5.6: SilentRunner is resolved from DI (was a static class).
+            // The provider flows in through its IAppSettingsProvider ctor.
+            _ = Bootstrap.Current.GetRequiredService<SilentRunner>().RunAsync(isShutdown);
             return;
         }
 
@@ -172,6 +175,16 @@ public partial class App : Application
         // View layer. Registered as Singleton so it can be resolved
         // by App.OnStartup and assigned to Bootstrap.Current.
         services.AddSingleton<Bootstrap>(sp => new Bootstrap(sp));
+
+        // Round 5.6: SilentRunner is now instance-based (was static).
+        // Resolved via Bootstrap.Current from App.OnStartup's /AUTO
+        // branch — settings flow in through IAppSettingsProvider.
+        services.AddSingleton<SilentRunner>();
+
+        // Round 5.6: AiExplainer is now instance-based (was static).
+        // VMs and Views that need AI explaination resolve it from
+        // Bootstrap.Current — settings come via IAppSettingsProvider.
+        services.AddSingleton<AiExplainer>();
 
         return services.BuildServiceProvider();
     }

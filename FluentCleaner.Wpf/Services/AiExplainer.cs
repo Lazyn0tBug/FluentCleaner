@@ -10,17 +10,29 @@ namespace FluentCleaner.Services;
 
 // Explains Winapp2 entries and generates Custom Cleaners through the provider
 // selected in Settings. Results are cached per provider, language and rule.
-public static class AiExplainer
+//
+// Round 5.6: instance-based (was static). Takes IAppSettingsProvider via
+// ctor so settings reads come from the DI graph instead of the global
+// AppSettings.Instance. Registered as Singleton in App.xaml.cs.
+//
+// Static fields kept:
+//   - _http  : HttpClient is recommended as Singleton for connection reuse
+//   - _cache : shared across the single app-lifetime instance
+// Both are already effectively singletons even with the static keyword —
+// keeping them static avoids needless churn in the refactor.
+public class AiExplainer
 {
-    // 30 s ceiling on every request — fail fast on a hung provider instead of
-    // blocking the UI thread for the HttpClient default of 100 s.
     private static readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(30) };
 
-    // Cache is shared across all callers (UI thread + VM async paths); ConcurrentDictionary
-    // makes the read/write race-free. Soft cap: a long session can accumulate many distinct
-    // entries (each keyed by full raw Winapp2 text), so evict oldest when we cross 256.
     private static readonly ConcurrentDictionary<string, string> _cache = new(StringComparer.OrdinalIgnoreCase);
     private const int CacheCap = 256;
+
+    private readonly IAppSettingsProvider _appSettings;
+
+    public AiExplainer(IAppSettingsProvider appSettings)
+    {
+        _appSettings = appSettings;
+    }
 
     private static (string BaseUrl, string Model) ProviderInfo(string provider) => provider switch
     {
@@ -29,17 +41,17 @@ public static class AiExplainer
         _           => ("https://api.groq.com/openai/v1/chat/completions", "openai/gpt-oss-120b"),
     };
 
-    private static string? ApiKey(string provider) => provider switch
+    private string? ApiKey(string provider) => provider switch
     {
-        "OpenAI"    => AppSettings.Instance.OpenAiApiKey ?? Environment.GetEnvironmentVariable("OPENAI_API_KEY"),
-        "Anthropic" => AppSettings.Instance.AnthropicApiKey ?? Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY"),
-        _           => AppSettings.Instance.GroqApiKey ?? Environment.GetEnvironmentVariable("GROQ_API_KEY"),
+        "OpenAI"    => _appSettings.Settings.OpenAiApiKey ?? Environment.GetEnvironmentVariable("OPENAI_API_KEY"),
+        "Anthropic" => _appSettings.Settings.AnthropicApiKey ?? Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY"),
+        _           => _appSettings.Settings.GroqApiKey ?? Environment.GetEnvironmentVariable("GROQ_API_KEY"),
     };
 
     private static bool IsAnthropic(string provider) => provider == "Anthropic";
 
-    public static bool HasConfiguredKey =>
-        !string.IsNullOrWhiteSpace(ApiKey(AppSettings.Instance.AiProvider));
+    public bool HasConfiguredKey =>
+        !string.IsNullOrWhiteSpace(ApiKey(_appSettings.Settings.AiProvider));
 
     private static string ProviderMessage(string key, string provider, string detail)
     {
@@ -55,15 +67,15 @@ public static class AiExplainer
         return Convert.ToHexString(bytes);
     }
 
-    public static async Task<string> ExplainAsync(CleanerEntry entry)
+    public async Task<string> ExplainAsync(CleanerEntry entry)
     {
-        var provider = AppSettings.Instance.AiProvider;
+        var provider = _appSettings.Settings.AiProvider;
         // Cache key was "{provider}\n{lang}\n{rawText}" — using full
         // raw text meant each cache entry was up to a few KB and the
         // 256-entry cap bounded memory by entry count but not by byte
         // size. Switch to a SHA-256 prefix so the key is always 64
         // hex chars regardless of entry size.
-        var lang    = AppSettings.Instance.Language;
+        var lang    = _appSettings.Settings.Language;
         var rawHash = Sha256Hex(entry.RawText);
         var cacheKey = $"{provider}|{lang}|{rawHash}";
         if (_cache.TryGetValue(cacheKey, out var cached))
@@ -84,7 +96,7 @@ public static class AiExplainer
     }
 
     // Generates a Winapp2 INI entry from a plain-English description.
-    public static Task<string> GenerateEntryAsync(string description) =>
+    public Task<string> GenerateEntryAsync(string description) =>
         GenerateAsync(
             userMsg: $"Generate a Winapp2 cleaner entry for: {description}",
             errorPrefix: "; ",
@@ -114,7 +126,7 @@ public static class AiExplainer
                 "OTHER FIELDS: Section=  Warning=  Default=True|False");
 
     // Generates a PowerShell cleanup script from a plain-English description.
-    public static Task<string> GenerateScriptAsync(string description) =>
+    public Task<string> GenerateScriptAsync(string description) =>
         GenerateAsync(
             userMsg: $"Generate a PowerShell script for: {description}",
             errorPrefix: "# ",
@@ -129,9 +141,9 @@ public static class AiExplainer
                 "  - NEVER use Invoke-Expression or download and execute remote code.");
 
     // Sends generation requests through the same provider selected for explanations.
-    private static async Task<string> GenerateAsync(string userMsg, string systemPrompt, string errorPrefix)
+    private async Task<string> GenerateAsync(string userMsg, string systemPrompt, string errorPrefix)
     {
-        var provider = AppSettings.Instance.AiProvider;
+        var provider = _appSettings.Settings.AiProvider;
         var apiKey = ApiKey(provider);
         if (string.IsNullOrWhiteSpace(apiKey))
             return $"{errorPrefix}{provider}: {ResourceService.Get("AI_NoKeyShort")}";
@@ -143,7 +155,7 @@ public static class AiExplainer
     }
 
     // A small real request verifies both the key and the selected provider.
-    public static async Task<string> TestKeyAsync(string apiKey, string provider)
+    public async Task<string> TestKeyAsync(string apiKey, string provider)
     {
         var userMsg = "Describe FluentCleaner by Belim (builtbybel) in 2 short sentences. " +
             "Facts: open-source, built solo, written in C# on .NET 10 and WinUI 3, native Windows UI, " +
@@ -227,9 +239,9 @@ public static class AiExplainer
     }
 
     // Match the answer language to the active Modern UI language.
-    private static string LangInstruction()
+    private string LangInstruction()
     {
-        var lang = AppSettings.Instance.Language;
+        var lang = _appSettings.Settings.Language;
         if (string.IsNullOrWhiteSpace(lang))
             lang = CultureInfo.CurrentUICulture.Name;
 
@@ -273,8 +285,8 @@ public static class AiExplainer
 
     // Trim the cache when it grows past the cap. Drop oldest entries by enumeration
     // order (insertion order in practice for ConcurrentDictionary's bucket layout).
-    // A trim race is harmless: worst case we evict one entry twice or trim twice in
-    // a row, both of which are cheap and idempotent.
+    // A trim race is harmless: worst case we evict one entry twice or trim twice in a
+    // row, both of which are cheap and idempotent.
     private static void EvictIfFull()
     {
         if (_cache.Count <= CacheCap) return;

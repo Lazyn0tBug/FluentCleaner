@@ -29,6 +29,10 @@ public partial class SettingsPage : UserControl, IPageActions
             ViewModel.Refresh();
             await ViewModel.LoadSchedulerAsync();
             ViewModel.LoadAiSettings();
+            // Round 5.6: refresh the PasswordBox from the VM now that
+            // its LoadAiSettings has populated _groqKey/_openAiKey/
+            // _anthropicKey. The View no longer mirrors this state.
+            ApplyProviderToUi();
             // TODO Phase 4b: silent update check
             await Task.CompletedTask;
         };
@@ -82,55 +86,32 @@ public partial class SettingsPage : UserControl, IPageActions
 
     // ---- AI provider (Module 2-ish) --------------------------------
     // PasswordBox.Password is not bindable, so the View reads it on
-    // click and hands the typed string to VM commands.
-
-    private string _groqKey     = "";
-    private string _openAiKey   = "";
-    private string _anthropicKey = "";
-    private string _currentProvider = "Groq";
-
-    private void LoadAiSettings()
-    {
-        _groqKey       = AppSettings.Instance.GroqApiKey     ?? "";
-        _openAiKey     = AppSettings.Instance.OpenAiApiKey    ?? "";
-        _anthropicKey  = AppSettings.Instance.AnthropicApiKey ?? "";
-        _currentProvider = AppSettings.Instance.AiProvider is "OpenAI" or "Anthropic"
-            ? AppSettings.Instance.AiProvider
-            : "Groq";
-        ApplyProviderToUi();
-    }
+    // click and hands the typed string to VM commands. The VM owns the
+    // three key fields + current provider; the View only does the
+    // PasswordBox read/write.
 
     private void AiProvider_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!IsLoaded) return;
-        StashCurrentKey();
-        _currentProvider = AiProviderBox.SelectedItem as string ?? "Groq";
+        ViewModel.StashApiKey(ApiKeyBox.Password.Trim());
+        var newProvider = AiProviderBox.SelectedItem as string ?? "Groq";
         ApplyProviderToUi();
-        ViewModel.SetAiProvider(_currentProvider);
-    }
-
-    private void StashCurrentKey()
-    {
-        var typed = ApiKeyBox.Password.Trim();
-        switch (_currentProvider)
-        {
-            case "OpenAI":   _openAiKey    = typed; break;
-            case "Anthropic": _anthropicKey = typed; break;
-            default:          _groqKey      = typed; break;
-        }
+        ViewModel.SetAiProvider(newProvider);
     }
 
     private void ApplyProviderToUi()
     {
-        ApiKeyBox.Password = _currentProvider == "OpenAI"   ? _openAiKey
-                           : _currentProvider == "Anthropic" ? _anthropicKey
-                           : _groqKey;
-        btnGetApiKey.Tag = _currentProvider;
+        // Round 5.6: View no longer duplicates _groqKey/_openAiKey/
+        // _anthropicKey state — it asks the VM for the current one.
+        ApiKeyBox.Password = ViewModel.CurrentApiKey;
+        btnGetApiKey.Tag   = ViewModel.SelectedAiProvider;
     }
 
     private void ApiKeySave_Click(object sender, RoutedEventArgs e)
     {
-        StashCurrentKey();
+        // Round 5.6: stash the typed PasswordBox value before Save
+        // so the VM's per-provider slots are up-to-date.
+        ViewModel.StashApiKey(ApiKeyBox.Password.Trim());
         ViewModel.ApiKeySaveCommand.Execute(null);
     }
 

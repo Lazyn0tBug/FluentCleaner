@@ -30,7 +30,10 @@ public partial class NewCleanerDialog : Window
             ? ResourceService.Get("DlgNewCleanerTitleNew")
             : ResourceService.Fmt("DlgNewCleanerTitleEdit", existing.Name);
 
-        aiRow.Visibility = AiExplainer.HasConfiguredKey ? Visibility.Visible : Visibility.Collapsed;
+        // Round 5.6: AiExplainer is instance-based + DI. Fetch via
+        // the typed façade (same pattern Pages use).
+        aiRow.Visibility = Bootstrap.Current.GetRequiredService<AiExplainer>().HasConfiguredKey
+            ? Visibility.Visible : Visibility.Collapsed;
 
         if (existing is not null)
         {
@@ -100,9 +103,11 @@ public partial class NewCleanerDialog : Window
 
         generateBtn.IsEnabled = false;
         generateBtn.Content   = ResourceService.Get("DlgNewCleanerGenerating");
+        // Round 5.6: AiExplainer fetched from Bootstrap.Current.
+        var explainer = Bootstrap.Current.GetRequiredService<AiExplainer>();
         contentBox.Text       = IsScript
-            ? await AiExplainer.GenerateScriptAsync(desc)
-            : await AiExplainer.GenerateEntryAsync(desc);
+            ? await explainer.GenerateScriptAsync(desc)
+            : await explainer.GenerateEntryAsync(desc);
         generateBtn.IsEnabled = true;
         generateBtn.Content   = ResourceService.Get("DlgNewCleanerGenerateBtn");
     }
