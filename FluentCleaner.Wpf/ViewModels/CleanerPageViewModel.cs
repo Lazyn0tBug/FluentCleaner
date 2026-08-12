@@ -531,6 +531,13 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
     // lock; the UI thread reads them via the IProgress callbacks
     // and via RefreshVisibleResultLines (called from the outer
     // try/finally on the UI thread).
+    //
+    // Between phases, the result panel is REFRESHED on the UI thread
+    // so the user sees entries appear in real time. This is the
+    // explicit "render paths / render path size" step in the user's
+    // pipeline spec. Each phase boundary does one round-trip to
+    // the dispatcher; 3 round-trips per stage × 2 stages = 6
+    // round-trips per Analyze call.
     private async Task RunThreeRoundsAsync(
         List<CleanerEntry> entries,
         double progressBase,
@@ -565,6 +572,10 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
                 "Scanning paths…",
                 progressBase + totalSpan * (i + 1) / entries.Count / 3.0));
         }
+        // Phase A done — render paths on the UI thread. This is
+        // the explicit "render paths" step in the user's pipeline
+        // spec; the result panel now shows file counts for this batch.
+        await RefreshVisibleResultLinesOnUiAsync();
 
         // Phase B — compute sizes for every entry. Each entry's
         // size phase streams SizeProgress; the IProgress callback
@@ -577,6 +588,10 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
                 "Computing sizes…",
                 progressBase + totalSpan * (entries.Count + (i + 1)) / entries.Count / 3.0));
         }
+        // Phase B done — render path sizes on the UI thread. The
+        // "render path size" step in the spec.
+        await RefreshVisibleResultLinesOnUiAsync();
+        UpdateTotalsFromLastScanOnUiAsync();
 
         // Phase C — per-path detail for every entry. Pure cache
         // write into _pathEntries (concurrent-safe).
@@ -588,7 +603,25 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
                 "Analyzing files…",
                 progressBase + totalSpan * (2 * entries.Count + (i + 1)) / entries.Count / 3.0));
         }
+        // Phase C done — the cache is now populated for this batch.
+        // No visible UI change (Phase D reads the cache, but the
+        // user only sees the result panel after a click). Still, do
+        // a final refresh to make sure new entries appear filtered
+        // (e.g. if a category toggle happened mid-pipeline).
+        await RefreshVisibleResultLinesOnUiAsync();
     }
+
+    // Round 6.11: bridge helpers for the background pipeline body
+    // to touch the UI thread. These are async because Dispatcher.
+    // InvokeAsync is async; the background thread awaits the posted
+    // delegate without blocking the message pump.
+    private Task RefreshVisibleResultLinesOnUiAsync() =>
+        Application.Current.Dispatcher.InvokeAsync(
+            () => RefreshVisibleResultLines()).Task;
+
+    private Task UpdateTotalsFromLastScanOnUiAsync() =>
+        Application.Current.Dispatcher.InvokeAsync(
+            () => UpdateTotalsFromLastScan()).Task;
 
     // Per-phase UI callback. Runs on the UI thread (SynchronizationContext
     // captured at Progress<T> construction in AnalyzeAsync).
