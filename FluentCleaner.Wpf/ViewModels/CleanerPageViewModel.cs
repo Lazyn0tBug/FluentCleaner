@@ -69,6 +69,12 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
     // from this dict (filtered by category.IsSelected) to build the
     // user-visible ResultLines collection.
     private readonly Dictionary<CleanerEntry, ScanResultLine> _entryToLine = new();
+    // Round 6.6: per-path detail cache (PathEntry). Populated eagerly
+    // by Phase C of the pipeline (during AnalyzeEntryInternalAsync).
+    // Phase D's click handler in CleanerPage.xaml.cs reads from this
+    // cache; missing entries trigger a single-path AnalyzePathAsync.
+    // Per-path dictionary — keyed by absolute path string.
+    private readonly Dictionary<string, PathEntry> _pathEntries = new(StringComparer.OrdinalIgnoreCase);
     private List<CleanerEntry> _loadedEntries    = [];      // installed main-DB entries + all enabled custom entries (custom skips IsInstalled)
     private List<string> _lastPaths = [];                   // stored so Refresh can reload without the paths being passed again
     private bool _suppressSave;                             // prevents N disk writes when SelectAll/SelectNone fires per-entry callbacks
@@ -121,6 +127,24 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
     [ObservableProperty]
     private bool _isBusy;                                               // locked while a scan or clean is running
     public string ProgressLabel => $"{ScanProgress:0}%";                                                                   // text next to progress bar
+
+    // Round 6.6: 3-scanner state machine. The pipeline moves through
+    // these in order: Category → Size → Files. Bound to the status bar
+    // via ScannerLabel below. Single-flight — BeginScan() (Round 6.2c)
+    // resets the active stage to Idle before starting the next pipeline.
+    //
+    // Named `ScannerPhase` (not `ScannerState`) to avoid the source-
+    // generator collision with the [ObservableProperty] backing field
+    // `_scannerState` which auto-generates a `ScannerState` property.
+    public enum ScannerPhase { Idle, ScanningCategory, ScanningSize, ScanningFiles }
+    [ObservableProperty] private ScannerPhase _scannerState = ScannerPhase.Idle;
+    public string ScannerLabel => _scannerState switch
+    {
+        ScannerPhase.Idle             => "",
+        ScannerPhase.ScanningCategory => "Scanning paths…",
+        ScannerPhase.ScanningSize     => "Computing sizes…",
+        ScannerPhase.ScanningFiles    => "Analyzing files…",
+    };
 
     // Derived; no own state, everything computed from the observable properties above
     public bool   IsEmpty       => Categories.Count == 0;                          // left panel is empty (nothing loaded yet)
@@ -872,6 +896,15 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
     //     UI rendering is filtered by category.IsSelected via
     //     RefreshVisibleResultLines. Scanned but not rendered = hidden
     //     from the user but kept in memory for instant toggle.
+    //
+    // Round 6.6: the per-entry pipeline now has 3 stages —
+    //   - Phase A: AnalyzeAsync   (path enumeration)
+    //   - Phase B: ComputeSizesAsync (size syscalls)
+    //   - Phase C: per-path AnalyzePathAsync  → _pathEntries cache
+    // Phase C runs in-line after Phase B; each path is a single
+    // IEntryStatistics.GetEntry (in-memory after the first hit) plus
+    // a copy into the dictionary. No separate I/O so the 3-scanner
+    // rule isn't violated.
     private async Task<ScanResult> AnalyzeEntryInternalAsync(
         CleanerEntry entry,
         IProgress<string> progress,
@@ -899,6 +932,7 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
         if (sizeProgress is null) sizeProgress = sizeCallback;
 
         // Phase A: list files (fast, no per-file size I/O).
+        SetScannerState(ScannerPhase.ScanningCategory);
         var result = await _cleaner.AnalyzeAsync(entry, progress, token);
         _lastScan.Add(result);
         UpdateEntrySize(entry, result.FormattedSize);
@@ -924,7 +958,15 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
 
         // Phase B: stream sizes per file. Safe to await even on
         // entries with empty FilesToDelete (the loop is a no-op).
+        SetScannerState(ScannerPhase.ScanningSize);
         await _cleaner.ComputeSizesAsync(result, sizeProgress, token);
+
+        // Phase C: per-path detail — populates _pathEntries cache.
+        // Phase D's click handler (in 6.6c) reads from this dict.
+        // Each path's IEntryStatistics.GetEntry is in-memory after
+        // the first hit, so this is fast even for big entries.
+        SetScannerState(ScannerPhase.ScanningFiles);
+        await RunPhaseCAsync(result, token);
 
         // Re-render visible rows from cache (filtered by selection).
         RefreshVisibleResultLines();
@@ -932,8 +974,45 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
         if (keepDetailSelection && line is not null)
             SelectedResultLine = line;
 
+        SetScannerState(ScannerPhase.Idle);
         return result;
     }
+
+    // Round 6.6: Phase C — per-path detail (file/dir, size). Pure
+    // cache-write; no UI render. Cancels cleanly on token.
+    // Existing cache entries with the same path are overwritten (handles
+    // re-scan case: RemoveScanResult cleared the entry's old paths).
+    private async Task RunPhaseCAsync(ScanResult result, CancellationToken token)
+    {
+        foreach (var path in result.FilesToDelete)
+        {
+            if (token.IsCancellationRequested) return;
+
+            var entry = await _cleaner.AnalyzePathAsync(path, token);
+            if (entry is not null) _pathEntries[path] = entry;
+        }
+    }
+
+    // Round 6.6: Phase D lookup. Returns the cached PathEntry or null.
+    // Caller (CleanerPage.xaml.cs in 6.6c) is responsible for kicking
+    // EnsurePathEntryAsync if the cache misses.
+    public PathEntry? GetCachedPathEntry(string path) =>
+        _pathEntries.GetValueOrDefault(path);
+
+    // Round 6.6: Phase D lazy fetch + cache. Returns null if the
+    // path no longer exists. Designed to be called from the click
+    // handler in CleanerPage.xaml.cs (6.6c).
+    public async Task<PathEntry?> EnsurePathEntryAsync(string path, CancellationToken token = default)
+    {
+        if (_pathEntries.TryGetValue(path, out var cached)) return cached;
+
+        var entry = await _cleaner.AnalyzePathAsync(path, token);
+        if (entry is not null) _pathEntries[path] = entry;
+        return entry;
+    }
+
+    // Round 6.6: small helper to flip the state machine and notify.
+    private void SetScannerState(ScannerPhase value) => ScannerState = value;
 
     // Round 6.1c: rebuild ResultLines from _entryToLine cache, filtered
     // by each entry's parent category's IsSelected. Called after every
@@ -1001,6 +1080,11 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
         _lastScan.Remove(result);
         // Round 6.1c: also drop from _entryToLine so a re-scan starts fresh.
         _entryToLine.Remove(result.Entry);
+        // Round 6.6: invalidate _pathEntries for the deleted entry's
+        // paths so a re-scan (or just-released cached entry) starts
+        // from scratch. Cached paths from OTHER entries are untouched.
+        foreach (var path in result.FilesToDelete)
+            _pathEntries.Remove(path);
         var line = ResultLines.FirstOrDefault(l => l.Result == result);
         if (line is not null) ResultLines.Remove(line);
     }
