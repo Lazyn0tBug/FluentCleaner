@@ -43,3 +43,14 @@ public class RegistryItemToDelete
     public override string ToString() =>
         ValueName != null ? $"{KeyPath} → {ValueName}" : KeyPath;
 }
+
+// Round 6.6: per-path detail record. Computed lazily on click via
+// ICleaningService.AnalyzePathAsync; cached in
+// CleanerPageViewModel._pathEntries so subsequent clicks are instant.
+// ChildCount deliberately omitted — folder enumeration is a separate
+// drill-down (Phase E), keeping this lightweight.
+public record PathEntry(
+    string Path,
+    bool   IsFile,
+    bool   IsDirectory,
+    long   SizeBytes);

@@ -165,6 +165,101 @@ public class CleaningServiceTests
         result.TotalBytes.Should().Be(60); // 10 + 20 + 30, b.tmp counted once
     }
 
+    // ----------------------------------------------------------------
+    //  Round 6.6 — Phase D: per-path detail
+    // ----------------------------------------------------------------
+
+    [Fact]
+    public async Task AnalyzePathAsync_returns_PathEntry_with_file_metadata()
+    {
+        // Round 6.6: per-path detail. The fake stats is set up with a
+        // file of size 1234. The returned PathEntry should reflect the
+        // underlying IEntryStatistics (no separate round-trip to disk
+        // — the IEntryStatistics abstraction is the only data source).
+        var stats = new FakeEntryStatistics();
+        stats.Setup(@"C:\App\Cache\a.tmp", size: 1234, isFile: true);
+        var svc = NewService(new FakePathLister(), stats, new FakeBatchRemover(), new FakeEmptyDirectoryPruner());
+
+        var entry = await svc.AnalyzePathAsync(@"C:\App\Cache\a.tmp");
+
+        entry.Should().NotBeNull();
+        entry!.Path.Should().Be(@"C:\App\Cache\a.tmp");
+        entry.IsFile.Should().BeTrue();
+        entry.IsDirectory.Should().BeFalse();
+        entry.SizeBytes.Should().Be(1234);
+    }
+
+    [Fact]
+    public async Task AnalyzePathAsync_returns_directory_PathEntry_when_path_is_a_folder()
+    {
+        // Folder vs file distinction: same API call, different shape.
+        // IsFile=false, IsDirectory=true, SizeBytes is the folder's
+        // own size (sum of children, if any) — fake reports 0 for an
+        // unpopulated entry.
+        var stats = new FakeEntryStatistics();
+        stats.Setup(@"C:\App\Cache", size: 0, isFile: false);
+        var svc = NewService(new FakePathLister(), stats, new FakeBatchRemover(), new FakeEmptyDirectoryPruner());
+
+        var entry = await svc.AnalyzePathAsync(@"C:\App\Cache");
+
+        entry.Should().NotBeNull();
+        entry!.IsFile.Should().BeFalse();
+        entry.IsDirectory.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task AnalyzePathAsync_returns_null_when_path_does_not_exist()
+    {
+        // Phase D's validation-refresh path uses this null as a signal
+        // to invalidate the cache and re-scan. The fake stats is empty
+        // so the path doesn't exist; CleaningService.File.Exists short-
+        // circuits before calling IEntryStatistics.
+        var svc = NewService(new FakePathLister(), new FakeEntryStatistics(),
+            new FakeBatchRemover(), new FakeEmptyDirectoryPruner());
+
+        var entry = await svc.AnalyzePathAsync(@"C:\App\DoesNotExist\foo.tmp");
+
+        entry.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ValidatePathAsync_returns_true_for_path_tracked_by_stats()
+    {
+        // The probe goes through IEntryStatistics. Real production paths
+        // get Exists=true; the test fake does the same via Setup. The
+        // test doesn't touch the real disk — it's all in-memory.
+        var stats = new FakeEntryStatistics();
+        stats.Setup(@"C:\App\tracked.tmp", size: 100);
+        var svc = NewService(new FakePathLister(), stats, new FakeBatchRemover(), new FakeEmptyDirectoryPruner());
+
+        (await svc.ValidatePathAsync(@"C:\App\tracked.tmp")).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task ValidatePathAsync_returns_false_for_untracked_path()
+    {
+        // No Setup call -> fake's GetEntry returns Missing (Exists=false)
+        // -> ValidatePathAsync returns false.
+        var svc = NewService(new FakePathLister(), new FakeEntryStatistics(),
+            new FakeBatchRemover(), new FakeEmptyDirectoryPruner());
+
+        (await svc.ValidatePathAsync(@"C:\App\DoesNotExist\foo.tmp")).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ValidatePathAsync_throws_on_cancelled_token()
+    {
+        // The probe must respect cancellation — without this, a
+        // navigation-away mid-pipeline would still block on the syscall.
+        var svc = NewService(new FakePathLister(), new FakeEntryStatistics(),
+            new FakeBatchRemover(), new FakeEmptyDirectoryPruner());
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        var act = () => svc.ValidatePathAsync(@"C:\App\foo.tmp", cts.Token);
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
     [Fact]
     public async Task AnalyzeAsync_throws_OperationCanceledException_on_token_cancel()
     {

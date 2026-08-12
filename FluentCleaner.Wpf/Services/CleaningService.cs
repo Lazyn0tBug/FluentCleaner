@@ -309,6 +309,45 @@ private async Task<ScanResult> AnalyzeListAsyncInternal(
         }
     }
 
+    // --- Analyze: per-path detail (Phase D, on-click) -------------
+
+    /* Round 6.6: per-path detail record. Computed on demand when the
+       user clicks a path in DetailLines. Returns null when the path no
+       longer exists at call time — Phase D's validation-refresh path
+       reacts to that by re-scanning just that one path.
+
+       Exists check goes through IEntryStatistics (not File.Exists) so
+       the test fake models the same contract — missing paths return
+       EntryInfo with Exists=false. */
+    public async Task<PathEntry?> AnalyzePathAsync(
+        string path,
+        CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+
+        var info = _stats.GetEntry(path);
+        if (!info.Exists) return null;
+
+        return new PathEntry(
+            Path:       path,
+            IsFile:     info.IsFile,
+            IsDirectory: info.IsDirectory,
+            SizeBytes:  info.Size);
+    }
+
+    /* Round 6.6: existence probe for Phase D's validation-refresh.
+       Routes through IEntryStatistics (same source as the analyzer
+       used at scan time) so production + tests share one source of
+       truth. Token-aware so a long-running pipeline can cancel mid-
+       walk if the user navigates away. */
+    public Task<bool> ValidatePathAsync(
+        string path,
+        CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        return Task.FromResult(_stats.GetEntry(path).Exists);
+    }
+
     // --- Clean ----------------------------------------------------
 
     /* Deletes everything the Analyze phase queued up.

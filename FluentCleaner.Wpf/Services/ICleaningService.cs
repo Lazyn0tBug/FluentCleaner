@@ -29,6 +29,22 @@ public interface ICleaningService
         IProgress<SizeProgress>? sizeProgress = null,
         CancellationToken token = default);
 
+    // Round 6.6: per-path detail (file/dir + size) for one absolute
+    // path. Computed on demand from the user's click in Phase D; the
+    // VM caches the result in _pathEntries. Returns null when the path
+    // no longer exists at call time (e.g. browser cache cleaned between
+    // Phase C and click).
+    Task<PathEntry?> AnalyzePathAsync(
+        string path,
+        CancellationToken token = default);
+
+    // Round 6.6: existence probe — single cheap syscall; called from
+    // the Phase D handler before rendering. False triggers a single-
+    // path re-scan via AnalyzePathAsync.
+    Task<bool> ValidatePathAsync(
+        string path,
+        CancellationToken token = default);
+
     Task<(int count, long bytes)> CleanAsync(
         ScanResult result,
         IProgress<string>? progress = null,
