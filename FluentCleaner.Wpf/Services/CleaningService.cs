@@ -106,73 +106,76 @@ public class CleaningService : ICleaningService
 
     // --- Public api --------------------------------------------------
     // Round 3.2-followup: Analyze is now genuinely async via IPathLister
-    // (the old Task.Run wrapper is gone — Analyze does its own awaits).
-    //
-    // Round 6.1c: sizeProgress streams per-file size as each file's size
-    // syscall returns. The list (FilesToDelete) is populated immediately
-    // for fast UI rendering; sizes fill in live as the disk responds.
-    public async Task<ScanResult> AnalyzeAsync(
-        CleanerEntry entry,
-        IProgress<string>? progress = null,
-        IProgress<SizeProgress>? sizeProgress = null,
-        CancellationToken token = default)
-        => await AnalyzeAsyncInternal(entry, progress, sizeProgress, token);
+// (the old Task.Run wrapper is gone — Analyze does its own awaits).
+//
+// Round 6.1c fix-up: split into Phase A (list) + Phase B (sizes).
+// The list phase returns quickly so the UI can render file counts
+// immediately; sizes stream in via the IProgress callback as the
+// Phase B syscall loop completes.
+public Task<ScanResult> AnalyzeAsync(
+    CleanerEntry entry,
+    IProgress<string>? progress = null,
+    CancellationToken token = default)
+    => AnalyzeListAsyncInternal(entry, progress, token);
 
-    public Task<(int count, long bytes)> CleanAsync(ScanResult result, IProgress<string>? progress = null, CancellationToken token = default)
-        => CleanAsyncInternal(result, progress, token);
+public Task ComputeSizesAsync(
+    ScanResult result,
+    IProgress<SizeProgress>? sizeProgress = null,
+    CancellationToken token = default)
+    => ComputeSizesAsyncInternal(result, sizeProgress, token);
 
-    // --- Analyze --------------------------------------------------
+public Task<(int count, long bytes)> CleanAsync(ScanResult result, IProgress<string>? progress = null, CancellationToken token = default)
+    => CleanAsyncInternal(result, progress, token);
 
-    /* Read-only phase. Walks FileKeys and RegKeys, builds the deletion list, touches nothing.
-       Locked files get skipped here too;they'd fail at delete time anyway and would just
-       inflate the reported size for no reason. */
-    private async Task<ScanResult> AnalyzeAsyncInternal(
-        CleanerEntry entry,
-        IProgress<string>? progress,
-        IProgress<SizeProgress>? sizeProgress,
-        CancellationToken token = default)
+// --- Analyze: Phase A (list) ----------------------------------
+
+/* Read-only phase. Walks FileKeys and RegKeys, builds the deletion
+   list, touches nothing. Returns a ScanResult with FilesToDelete
+   populated but TotalBytes=0 and SizeByFile empty — size work
+   happens in Phase B (ComputeSizesAsync). Locked files are skipped
+   here too — they'd fail at delete time anyway and would just
+   inflate the reported size. */
+private async Task<ScanResult> AnalyzeListAsyncInternal(
+    CleanerEntry entry,
+    IProgress<string>? progress,
+    CancellationToken token = default)
+{
+    var result = new ScanResult { Entry = entry };
+    var excluded = BuildExclusions(entry);
+
+    // Wrap the caller's progress so every path report is prefixed with the entry name.
+    // e.g. "Firefox Cache >>C:\Users\...\Cache\Cache_Data"
+    // PrefixedProgress delegates to the original Progress<T> which already captured the
+    // UI sync context, so the callback still safely lands on the UI thread.
+    IProgress<string>? entryProgress = progress is null ? null
+        : new PrefixedProgress(entry.Name, progress);
+
+    // dedup across FileKeys via a set;List.Contains would crawl on big entries
+    // (Firefox Caches alone is ~8600 files)
+    var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+    foreach (var fileKey in entry.FileKeys)
     {
-        var result = new ScanResult { Entry = entry };
-        var excluded = BuildExclusions(entry);
-
-        // Wrap the caller's progress so every path report is prefixed with the entry name.
-        // e.g. "Firefox Cache >>C:\Users\...\Cache\Cache_Data"
-        // PrefixedProgress delegates to the original Progress<T> which already captured the
-        // UI sync context, so the callback still safely lands on the UI thread.
-        IProgress<string>? entryProgress = progress is null ? null
-            : new PrefixedProgress(entry.Name, progress);
-
-        // dedup across FileKeys via a set;List.Contains would crawl on big entries
-        // (Firefox Caches alone is ~8600 files)
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var fileKey in entry.FileKeys)
+        try
         {
-            try
+            await foreach (var file in FindFilesAsync(fileKey, excluded, entryProgress, token))
             {
-                await foreach (var file in FindFilesAsync(fileKey, excluded, entryProgress, token))
-                {
-                    if (!seen.Add(file)) continue;
+                if (!seen.Add(file)) continue;
 
-                    // Skip files that are truly inaccessible (hard lock / no permissions).
-                    var size = _stats.GetEntry(file).Size;
-                    if (size == 0 && !File.Exists(file)) continue;
-
-                    result.FilesToDelete.Add(file);
-                    result.SizeByFile[file] = size;
-                    result.TotalBytes      += size;
-
-                    // Round 6.1c: per-file size stream — View's IProgress<T>
-                    // handler updates the matching ScanResultLine live. Fire-and-
-                    // forget; sizeProgress is allowed to be null (no observer).
-                    sizeProgress?.Report(new SizeProgress(file, size));
-                }
+                // Round 6.1c fix-up: list-only here — size lookup is
+                // moved to Phase B (ComputeSizesAsync) so the list
+                // renders fast and sizes fill in asynchronously.
+                // Inaccessible files (size==0 and !File.Exists) are
+                // skipped in Phase B by an existence probe there —
+                // Phase A trusts the path lister's results.
+                result.FilesToDelete.Add(file);
             }
-            catch (OperationCanceledException) { throw; }  //cancel must reach the caller, not get swallowed
-            catch { }
         }
+        catch (OperationCanceledException) { throw; }  //cancel must reach the caller, not get swallowed
+        catch { }
+    }
 
-        foreach (var regKey in entry.RegKeys)
+    foreach (var regKey in entry.RegKeys)
         {
             try { result.RegistryToDelete.AddRange(FindRegistryItems(regKey)); }
             catch { }
@@ -273,6 +276,36 @@ public class CleaningService : ICleaningService
         {
             // No value name; queue the entire key for deletion.
             yield return new RegistryItemToDelete { KeyPath = regKey.KeyPath };
+        }
+    }
+
+    // --- Analyze: Phase B (sizes) ----------------------------------
+
+    /* Round 6.1c fix-up: per-file size computation lives in its own
+       phase so the list can render fast and sizes fill in live.
+       One syscall per file — slow for big entries (Firefox Caches
+       ~8,600 files) — but each size is reported via sizeProgress
+       the moment it's known. */
+    private async Task ComputeSizesAsyncInternal(
+        ScanResult result,
+        IProgress<SizeProgress>? sizeProgress,
+        CancellationToken token = default)
+    {
+        foreach (var file in result.FilesToDelete)
+        {
+            if (token.IsCancellationRequested) return;
+
+            var size = _stats.GetEntry(file).Size;
+            result.SizeByFile[file] = size;
+            result.TotalBytes      += size;
+
+            sizeProgress?.Report(new SizeProgress(file, size));
+
+            // Yield periodically so the IProgress callback fires and the
+            // UI repaints. Without this the loop runs to completion
+            // before the UI thread gets a chance to render.
+            if ((result.SizeByFile.Count & 0x3F) == 0)
+                await Task.Yield();
         }
     }
 

@@ -88,19 +88,29 @@ public class CleaningServiceTests
         var entry = MakeEntry((Path: @"C:\App\Cache", Flag: FileKeyFlag.None, Pattern: "*.*"));
         var result = await svc.AnalyzeAsync(entry);
 
+        // Round 6.1c fix-up: Phase A (list) populates FilesToDelete but
+        // does NOT compute sizes — TotalBytes is 0 until Phase B runs.
         result.FilesToDelete.Should().BeEquivalentTo(new[]
         {
             @"C:\App\Cache\a.tmp",
             @"C:\App\Cache\b.tmp",
         });
-        result.TotalBytes.Should().Be(300);
+        result.TotalBytes.Should().Be(0);
         pathLister.ListFilesCalls.Should().ContainSingle()
             .Which.Should().Be((@"C:\App\Cache", "*.*"));
+        stats.SetupCalls.Should().BeEmpty("Phase A must not touch stats");
+
+        // Phase B: sizes stream in via the size progress callback.
+        var sizes = new List<SizeProgress>();
+        await svc.ComputeSizesAsync(result, new Progress<SizeProgress>(sizes.Add));
+
+        result.TotalBytes.Should().Be(300);
         stats.SetupCalls.Keys.Should().BeEquivalentTo(new[]
         {
             @"C:\App\Cache\a.tmp",
             @"C:\App\Cache\b.tmp",
         });
+        sizes.Should().HaveCount(2);
     }
 
     [Fact]
@@ -146,7 +156,12 @@ public class CleaningServiceTests
         var result = await svc.AnalyzeAsync(entry);
 
         // b.tmp must appear only once even though it matches both patterns.
+        // Round 6.1c fix-up: Phase A dedupes the list but doesn't compute
+        // sizes. TotalBytes == 0 until Phase B.
         result.FilesToDelete.Should().HaveCount(3);
+        result.TotalBytes.Should().Be(0);
+
+        await svc.ComputeSizesAsync(result, sizeProgress: null);
         result.TotalBytes.Should().Be(60); // 10 + 20 + 30, b.tmp counted once
     }
 

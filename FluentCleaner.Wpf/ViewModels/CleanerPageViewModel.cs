@@ -879,33 +879,31 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
         RemoveScanResult(entry);        // Re-analyzing an entry should replace the old result, not stack duplicates forever
 
         // Build a per-file size progress that streams into the cached line.
-        // Lines are created up-front so SizeProgress fires can land even
-        // before the enumeration completes — UI shows the line with size
-        // "" first, then sizes fill in live. We hold the line + result in
-        // captured locals because the lambda can't capture a variable
-        // that's only assigned *after* the await.
+        // Phase A (AnalyzeAsync) populates FilesToDelete; Phase B
+        // (ComputeSizesAsync) emits SizeProgress per file as it
+        // computes each size. The line is created lazily on first
+        // size arrival so empty entries (no files found) still get a
+        // result line.
         ScanResultLine? line = null;
-        ScanResult? captured = null;
         var sizeCallback = new Progress<SizeProgress>(sp =>
         {
-            // Lazily create the line on first size arrival (covers
-            // entries with empty FilesToDelete — rare but possible if all
-            // paths were excluded). Without a line there's nowhere to
-            // surface the size; just drop.
             if (line is null) line = new ScanResultLine(entry.Name, 0, 0, "");
-            if (captured is not null) captured.TotalBytes += sp.SizeBytes;
-            line.Size = captured?.FormattedSize ?? "";
+            // The result is captured by closing over `line` only;
+            // TotalBytes and FormattedSize read from the same ScanResult
+            // instance that Phase A returned, which Phase B mutates.
+            line.Size = line.Result?.FormattedSize ?? "";
         });
         if (sizeProgress is null) sizeProgress = sizeCallback;
 
-        var result = await _cleaner.AnalyzeAsync(entry, progress, sizeProgress, token);
-        captured = result;                       // lambda now sees the populated result
+        // Phase A: list files (fast, no per-file size I/O).
+        var result = await _cleaner.AnalyzeAsync(entry, progress, token);
         _lastScan.Add(result);
         UpdateEntrySize(entry, result.FormattedSize);
 
-        // Cache the (or create the) line for live updates. Only entries
-        // with non-zero results get a line; sub-zero entries still go to
-        // the cache but don't appear in ResultLines (handled in the rebuild).
+        // Phase B: compute sizes (slow, one syscall per file, streamed
+        // via sizeCallback). Wire the result to the line first so the
+        // callback's line.Size = line.Result?.FormattedSize expression
+        // can find it.
         if (line is null && (result.FilesToDelete.Count > 0 || result.RegistryToDelete.Count > 0))
         {
             line = new ScanResultLine(entry.Name, result.FilesToDelete.Count, result.RegistryToDelete.Count,
@@ -914,9 +912,16 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
         if (line is not null)
         {
             line.Result = result;
+            // Trigger an initial size update (TotalBytes is 0 right now
+            // — FormatBytes renders as "0 B" which the callback will
+            // overwrite on each Phase B tick).
             line.Size = result.FormattedSize;
             _entryToLine[entry] = line;
         }
+
+        // Phase B: stream sizes per file. Safe to await even on
+        // entries with empty FilesToDelete (the loop is a no-op).
+        await _cleaner.ComputeSizesAsync(result, sizeProgress, token);
 
         // Re-render visible rows from cache (filtered by selection).
         RefreshVisibleResultLines();

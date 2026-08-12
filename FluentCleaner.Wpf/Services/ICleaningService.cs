@@ -11,9 +11,21 @@ namespace FluentCleaner.Services;
 // methods the WPF UI calls into.
 public interface ICleaningService
 {
+    // Phase A: enumerate files for this entry. Fast — no per-file size
+    // I/O. The returned ScanResult has FilesToDelete populated but
+    // TotalBytes is 0 and SizeByFile is empty. The caller renders the
+    // list immediately.
     Task<ScanResult> AnalyzeAsync(
         CleanerEntry entry,
         IProgress<string>? progress = null,
+        CancellationToken token = default);
+
+    // Phase B: compute per-file sizes for an already-enumerated
+    // ScanResult. Slow — one syscall per file — but streamable: each
+    // size is reported via the IProgress callback as soon as it's
+    // known, so the UI updates incrementally.
+    Task ComputeSizesAsync(
+        ScanResult result,
         IProgress<SizeProgress>? sizeProgress = null,
         CancellationToken token = default);
 
