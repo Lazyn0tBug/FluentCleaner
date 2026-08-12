@@ -34,14 +34,13 @@ public interface ICleaningService
     // VM caches the result in _pathEntries. Returns null when the path
     // no longer exists at call time (e.g. browser cache cleaned between
     // Phase C and click).
+    //
+    // Round 6.7 P2 fix: removed ValidatePathAsync. It was added in
+    // 6.6a for the "validation-refresh" path but never called by the
+    // VM. The same signal (path doesn't exist) is conveyed by
+    // AnalyzePathAsync returning null — Phase D's AddDetailGroup
+    // already handles that case via MarkError().
     Task<PathEntry?> AnalyzePathAsync(
-        string path,
-        CancellationToken token = default);
-
-    // Round 6.6: existence probe — single cheap syscall; called from
-    // the Phase D handler before rendering. False triggers a single-
-    // path re-scan via AnalyzePathAsync.
-    Task<bool> ValidatePathAsync(
         string path,
         CancellationToken token = default);
 

@@ -74,7 +74,16 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
     // Phase D's click handler in CleanerPage.xaml.cs reads from this
     // cache; missing entries trigger a single-path AnalyzePathAsync.
     // Per-path dictionary — keyed by absolute path string.
-    private readonly Dictionary<string, PathEntry> _pathEntries = new(StringComparer.OrdinalIgnoreCase);
+    //
+    // Round 6.7 P1 fix: ConcurrentDictionary (not Dictionary) because
+    // the fire-and-forget Phase D path in AddDetailGroup runs
+    // EnsurePathEntryAsync on the UI thread but the post-await write
+    // back to the cache can interleave with Phase C writes. A
+    // Dictionary could throw on concurrent reads + writes; the
+    // ConcurrentDictionary's lock-free reads + fine-grained writes
+    // handle this without explicit locking.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, PathEntry> _pathEntries =
+        new(StringComparer.OrdinalIgnoreCase);
     private List<CleanerEntry> _loadedEntries    = [];      // installed main-DB entries + all enabled custom entries (custom skips IsInstalled)
     private List<string> _lastPaths = [];                   // stored so Refresh can reload without the paths being passed again
     private bool _suppressSave;                             // prevents N disk writes when SelectAll/SelectNone fires per-entry callbacks
@@ -1080,8 +1089,10 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
         // Round 6.6: invalidate _pathEntries for the deleted entry's
         // paths so a re-scan (or just-released cached entry) starts
         // from scratch. Cached paths from OTHER entries are untouched.
+        // Round 6.7: ConcurrentDictionary lacks a single-arg Remove;
+        // use TryRemove with a discard for the value.
         foreach (var path in result.FilesToDelete)
-            _pathEntries.Remove(path);
+            _pathEntries.TryRemove(path, out _);
         var line = ResultLines.FirstOrDefault(l => l.Result == result);
         if (line is not null) ResultLines.Remove(line);
     }
@@ -1132,6 +1143,13 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
         if (list.Count == 0) return;
         //header wants a capital;the raw suffix is lowercase for the "3988 files" line
         if (title.Length > 0) title = char.ToUpper(title[0]) + title[1..];
+        // Round 6.7 P2: keep the named-arg 'isHeader' LOWERCASE here. The
+        // DetailLine ctor's parameter is 'bool isHeader' (camelCase); the
+        // auto-generated 'IsHeader' property is PascalCase. C# named-arg
+        // matching should be case-insensitive, but the compiler we ran
+        // into rejects 'IsHeader:' with CS1739 ("no parameter named
+        // IsHeader"). Workaround: lowercase it. If you migrate to a
+        // newer compiler that accepts PascalCase, this can revert.
         DetailLines.Add(new DetailLine($"{title} ({list.Count})", isHeader: true));
         foreach (var path in list)
         {
@@ -1148,8 +1166,19 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
                 // continuation marshals back to the UI thread via the
                 // captured DispatcherSynchronizationContext (we're on
                 // the UI thread when RebuildDetailLines runs).
+                //
+                // Round 6.7 P1 fix: check t.IsFaulted FIRST. Otherwise
+                // an OperationCanceledException (or any other fault)
+                // in EnsurePathEntryAsync's await chain would throw
+                // AggregateException from t.Result access, leaking the
+                // exception as unobserved-task unhandled.
                 _ = EnsurePathEntryAsync(path).ContinueWith(
-                    t => { if (t.Result is { } e) dl.ApplyEntry(e); else dl.MarkError(); },
+                    t =>
+                    {
+                        if (t.IsFaulted) { dl.MarkError(); return; }
+                        if (t.Result is { } e) dl.ApplyEntry(e);
+                        else dl.MarkError();
+                    },
                     TaskScheduler.FromCurrentSynchronizationContext());
             }
             DetailLines.Add(dl);

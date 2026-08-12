@@ -335,19 +335,6 @@ private async Task<ScanResult> AnalyzeListAsyncInternal(
             SizeBytes:  info.Size);
     }
 
-    /* Round 6.6: existence probe for Phase D's validation-refresh.
-       Routes through IEntryStatistics (same source as the analyzer
-       used at scan time) so production + tests share one source of
-       truth. Token-aware so a long-running pipeline can cancel mid-
-       walk if the user navigates away. */
-    public Task<bool> ValidatePathAsync(
-        string path,
-        CancellationToken token = default)
-    {
-        token.ThrowIfCancellationRequested();
-        return Task.FromResult(_stats.GetEntry(path).Exists);
-    }
-
     // --- Clean ----------------------------------------------------
 
     /* Deletes everything the Analyze phase queued up.

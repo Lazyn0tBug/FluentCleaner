@@ -223,44 +223,6 @@ public class CleaningServiceTests
     }
 
     [Fact]
-    public async Task ValidatePathAsync_returns_true_for_path_tracked_by_stats()
-    {
-        // The probe goes through IEntryStatistics. Real production paths
-        // get Exists=true; the test fake does the same via Setup. The
-        // test doesn't touch the real disk — it's all in-memory.
-        var stats = new FakeEntryStatistics();
-        stats.Setup(@"C:\App\tracked.tmp", size: 100);
-        var svc = NewService(new FakePathLister(), stats, new FakeBatchRemover(), new FakeEmptyDirectoryPruner());
-
-        (await svc.ValidatePathAsync(@"C:\App\tracked.tmp")).Should().BeTrue();
-    }
-
-    [Fact]
-    public async Task ValidatePathAsync_returns_false_for_untracked_path()
-    {
-        // No Setup call -> fake's GetEntry returns Missing (Exists=false)
-        // -> ValidatePathAsync returns false.
-        var svc = NewService(new FakePathLister(), new FakeEntryStatistics(),
-            new FakeBatchRemover(), new FakeEmptyDirectoryPruner());
-
-        (await svc.ValidatePathAsync(@"C:\App\DoesNotExist\foo.tmp")).Should().BeFalse();
-    }
-
-    [Fact]
-    public async Task ValidatePathAsync_throws_on_cancelled_token()
-    {
-        // The probe must respect cancellation — without this, a
-        // navigation-away mid-pipeline would still block on the syscall.
-        var svc = NewService(new FakePathLister(), new FakeEntryStatistics(),
-            new FakeBatchRemover(), new FakeEmptyDirectoryPruner());
-        using var cts = new CancellationTokenSource();
-        cts.Cancel();
-
-        var act = () => svc.ValidatePathAsync(@"C:\App\foo.tmp", cts.Token);
-        await act.Should().ThrowAsync<OperationCanceledException>();
-    }
-
-    [Fact]
     public async Task AnalyzeAsync_throws_OperationCanceledException_on_token_cancel()
     {
         var pathLister = new FakePathLister();
