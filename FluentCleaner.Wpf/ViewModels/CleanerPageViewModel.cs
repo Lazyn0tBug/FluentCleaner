@@ -403,6 +403,12 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
     // --- All entries --------------------------------------------------------
 
     // Full scan over whatever is currently checked.
+    //
+    // Round 6.9: batched 3-round pipeline — all Phase A first (paths),
+    // then all Phase B (sizes), then all Phase C (file analysis).
+    // One scanner active at a time across the full set. Mirrors
+    // AnalyzeCategoryAsync — both share the ScanEntryPathsAsync +
+    // ComputeEntrySizesAsync + AnalyzeEntryPathsAsync trio.
     [RelayCommand(CanExecute = nameof(CanAnalyze))]
     private async Task AnalyzeAsync()
     {
@@ -416,20 +422,45 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
 
         try
         {
-            long totalBytes = 0; int totalFiles = 0; int totalReg = 0; int done = 0;
             int total = selected.Count;
             var progress = new Progress<string>(msg =>
                 StatusText = msg);             //live percent + entry name
 
-            foreach (var entry in selected)
+            // Phase A — list every entry's files. Fast (no per-file I/O
+            // for sizes). ResultLines populate with file counts as
+            // entries complete; ScanProgress tracks the work.
+            for (int i = 0; i < selected.Count; i++)
             {
-                var result = await AnalyzeEntryInternalAsync(entry, progress, keepDetailSelection: false, sizeProgress: null, cts.Token);
-                totalBytes += result.TotalBytes;
-                totalFiles += result.FilesToDelete.Count;
-                totalReg   += result.RegistryToDelete.Count;
-                TotalSize    = ScanResult.FormatBytes(totalBytes);                      //live size counter
-                ScanProgress = ++done * 100.0 / total;                                  //progress per entry
+                await ScanEntryPathsAsync(selected[i], progress, cts.Token);
+                ScanProgress = (i + 1) * 33.3 / total;   // ~first third
             }
+
+            // Phase B — compute every entry's sizes. Slow (one syscall
+            // per file). Each entry's line size updates live via
+            // SizeProgress callback. ~second third.
+            for (int i = 0; i < selected.Count; i++)
+            {
+                var result = _lastScan.First(r => r.Entry == selected[i]);
+                await ComputeEntrySizesAsync(result, sizeProgress: null, token: cts.Token);
+                ScanProgress = 33.3 + (i + 1) * 33.3 / total;
+            }
+
+            // Phase C — per-path detail for every entry. Pure cache
+            // write (no UI render). ~final third.
+            for (int i = 0; i < selected.Count; i++)
+            {
+                var result = _lastScan.First(r => r.Entry == selected[i]);
+                await AnalyzeEntryPathsAsync(result, cts.Token);
+                ScanProgress = 66.6 + (i + 1) * 33.4 / total;
+            }
+
+            // Roll up the totals now that every entry has been
+            // size-computed (TotalBytes is final post-Phase B).
+            long totalBytes = _lastScan.Sum(r => r.TotalBytes);
+            int  totalFiles = _lastScan.Sum(r => r.FilesToDelete.Count);
+            int  totalReg   = _lastScan.Sum(r => r.RegistryToDelete.Count);
+            TotalSize   = ScanResult.FormatBytes(totalBytes);
+            ScanProgress = 100;
             SortResultLinesBySize(descending: true);  //biggest entries first
             StatusText = ResourceService.Fmt("St_ScanComplete", totalFiles, totalReg, TotalSize);
         }
@@ -579,8 +610,8 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
 
         try
         {
-            var result = await AnalyzeEntryInternalAsync(entryVm.Entry,
-                new Progress<string>(msg => RequestStatusText(msg)), keepDetailSelection: true, sizeProgress: null, cts.Token);
+            var result = await AnalyzeEntryAllPhasesAsync(entryVm.Entry,
+                new Progress<string>(msg => RequestStatusText(msg)), sizeProgress: null, keepDetailSelection: true, cts.Token);
 
             StatusText = ResourceService.Fmt("St_EntryScanned", entryVm.Name, result.FilesToDelete.Count, result.RegistryToDelete.Count);
             UpdateTotalsFromLastScan();
@@ -640,11 +671,11 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
     // Batch scan for one whole category.
     //
     // Round 6.1c: scans ALL entries in the category regardless of IsSelected.
-    // The user's clarified vision is that background data for unselected
-    // categories should still be computed — toggling a category's checkbox
-    // then re-renders its already-cached results instantly. We do pay the
-    // I/O cost up-front, but on slow disks the user sees the entry list
-    // immediately when toggling a category (the cache hits).
+    // Round 6.9: batched 3-round pipeline — all Phase A first (paths),
+    // then all Phase B (sizes), then all Phase C (file analysis).
+    // One scanner active at a time across the full set; no per-entry
+    // interleaving of A→B→C like the old AnalyzeEntryInternalAsync
+    // pattern did. The 3-scanner single-active rule is the contract.
     public async Task AnalyzeCategoryAsync(CleanerCategoryViewModel categoryVm)
     {
         if (IsBusy) return;
@@ -656,14 +687,35 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
         try
         {
             var allEntries = categoryVm.Entries.ToList();  // all, not just selected
-            int done = 0, total = allEntries.Count;
-            var progress = new Progress<string>(msg =>
-                StatusText = msg);
+            int total = allEntries.Count;
+            var progress = new Progress<string>(msg => StatusText = msg);
 
-            foreach (var entryVm in allEntries)
+            // Phase A — list every entry's files. Fast (no per-file I/O
+            // for sizes). ResultLines populate with file counts as
+            // entries complete; ScanProgress tracks the work.
+            for (int i = 0; i < allEntries.Count; i++)
             {
-                await AnalyzeEntryInternalAsync(entryVm.Entry, progress, keepDetailSelection: false, sizeProgress: null, cts.Token);
-                ScanProgress = ++done * 100.0 / total;
+                await ScanEntryPathsAsync(allEntries[i].Entry, progress, cts.Token);
+                ScanProgress = (i + 1) * 33.3 / total;   // ~first third
+            }
+
+            // Phase B — compute every entry's sizes. Slow (one syscall
+            // per file). Each entry's line size updates live via
+            // SizeProgress callback. ~second third.
+            for (int i = 0; i < allEntries.Count; i++)
+            {
+                var result = _lastScan.First(r => r.Entry == allEntries[i].Entry);
+                await ComputeEntrySizesAsync(result, sizeProgress: null, token: cts.Token);
+                ScanProgress = 33.3 + (i + 1) * 33.3 / total;
+            }
+
+            // Phase C — per-path detail for every entry. Pure cache
+            // write (no UI render). ~final third.
+            for (int i = 0; i < allEntries.Count; i++)
+            {
+                var result = _lastScan.First(r => r.Entry == allEntries[i].Entry);
+                await AnalyzeEntryPathsAsync(result, cts.Token);
+                ScanProgress = 66.6 + (i + 1) * 33.4 / total;
             }
 
             UpdateTotalsFromLastScan();
@@ -694,7 +746,7 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
         {
             var selected = categoryVm.Entries.Where(e => e.IsSelected).ToList();
             foreach (var vm in selected.Where(vm => !_lastScan.Any(r => r.Entry == vm.Entry)))
-                await AnalyzeEntryInternalAsync(vm.Entry, progress, keepDetailSelection: false, sizeProgress: null);
+                await AnalyzeEntryAllPhasesAsync(vm.Entry, progress, sizeProgress: null, keepDetailSelection: false);
 
             var results               = _lastScan.Where(r => selected.Any(vm => vm.Entry == r.Entry)).ToList();
             var (removed, freedBytes) = await CleanResultsAsync(results, progress);
@@ -910,73 +962,106 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
     // IEntryStatistics.GetEntry (in-memory after the first hit) plus
     // a copy into the dictionary. No separate I/O so the 3-scanner
     // rule isn't violated.
-    private async Task<ScanResult> AnalyzeEntryInternalAsync(
+    // Round 6.9 refactor: split into 3 single-flight phases per the
+    // design ("3-scanner single-active pipeline"). Batched callers
+    // (AnalyzeAsync, AnalyzeCategoryAsync) now run all A's first,
+    // then all B's, then all C's — one scanner active at a time
+    // across the full set, instead of A→B→C per entry interleaved.
+    //
+    // Single-entry paths (AnalyzeSingleEntryAsync,
+    // EnsureEntryScanAsync) call the 3 phases in sequence because
+    // there's nothing to batch for a single entry.
+
+    // Phase A — list files for one entry. Pure path enumeration; no
+    // size I/O. Populates _lastScan + _entryToLine and runs
+    // RefreshVisibleResultLines so file counts land on screen
+    // immediately.
+    private async Task<ScanResult> ScanEntryPathsAsync(
         CleanerEntry entry,
-        IProgress<string> progress,
-        bool keepDetailSelection,
-        IProgress<SizeProgress>? sizeProgress = null,
-        CancellationToken token = default)
+        IProgress<string>? progress,
+        CancellationToken token)
     {
-        RemoveScanResult(entry);        // Re-analyzing an entry should replace the old result, not stack duplicates forever
+        RemoveScanResult(entry);
 
-        // Build a per-file size progress that streams into the cached line.
-        // Phase A (AnalyzeAsync) populates FilesToDelete; Phase B
-        // (ComputeSizesAsync) emits SizeProgress per file as it
-        // computes each size. The line is created lazily on first
-        // size arrival so empty entries (no files found) still get a
-        // result line.
-        ScanResultLine? line = null;
-        var sizeCallback = new Progress<SizeProgress>(sp =>
-        {
-            if (line is null) line = new ScanResultLine(entry.Name, 0, 0, "");
-            // The result is captured by closing over `line` only;
-            // TotalBytes and FormattedSize read from the same ScanResult
-            // instance that Phase A returned, which Phase B mutates.
-            line.Size = line.Result?.FormattedSize ?? "";
-        });
-        if (sizeProgress is null) sizeProgress = sizeCallback;
-
-        // Phase A: list files (fast, no per-file size I/O).
         _pipelinePhase = "Scanning paths…";
         var result = await _cleaner.AnalyzeAsync(entry, progress, token);
         _lastScan.Add(result);
         UpdateEntrySize(entry, result.FormattedSize);
 
-        // Phase B: compute sizes (slow, one syscall per file, streamed
-        // via sizeCallback). Wire the result to the line first so the
-        // callback's line.Size = line.Result?.FormattedSize expression
-        // can find it.
-        if (line is null && (result.FilesToDelete.Count > 0 || result.RegistryToDelete.Count > 0))
+        // Create the line for the visible list. SizeBytes/Size start
+        // at 0 (TotalBytes=0 right after Phase A) and get refreshed
+        // when Phase B writes the final size. 6.1c's
+        // [NotifyPropertyChangedFor] on ScanResultLine.Size
+        // (and 6.8's on DetailLine.SizeFormatted) means the same
+        // pattern works here.
+        if (result.FilesToDelete.Count > 0 || result.RegistryToDelete.Count > 0)
         {
-            line = new ScanResultLine(entry.Name, result.FilesToDelete.Count, result.RegistryToDelete.Count,
-                                      result.FormattedSize, result);
-        }
-        if (line is not null)
-        {
-            line.Result = result;
-            // Trigger an initial size update (TotalBytes is 0 right now
-            // — FormatBytes renders as "0 B" which the callback will
-            // overwrite on each Phase B tick).
+            var line = new ScanResultLine(
+                entry.Name, result.FilesToDelete.Count, result.RegistryToDelete.Count,
+                result.FormattedSize, result);
             line.Size = result.FormattedSize;
             _entryToLine[entry] = line;
         }
 
-        // Phase B: stream sizes per file. Safe to await even on
-        // entries with empty FilesToDelete (the loop is a no-op).
+        RefreshVisibleResultLines();
+        return result;
+    }
+
+    // Phase B — compute per-file sizes for one entry's ScanResult.
+    // Streams SizeProgress through the supplied callback so the
+    // per-line Size property updates live. Each call is one syscall.
+    private async Task ComputeEntrySizesAsync(
+        ScanResult result,
+        IProgress<SizeProgress>? sizeProgress,
+        CancellationToken token)
+    {
+        // Lazy per-line update via the captured _entryToLine entry.
+        // The same line instance from Phase A is mutated in place
+        // — no re-create, no flicker.
+        ScanResultLine? line = null;
+        _entryToLine.TryGetValue(result.Entry, out line);
+
+        var liveCallback = new Progress<SizeProgress>(sp =>
+        {
+            if (line is not null)
+                line.Size = result.FormattedSize;
+        });
+        if (sizeProgress is null) sizeProgress = liveCallback;
+
         _pipelinePhase = "Computing sizes…";
         await _cleaner.ComputeSizesAsync(result, sizeProgress, token);
 
-        // Phase C: per-path detail — populates _pathEntries cache.
-        // Phase D's click handler (in 6.6c) reads from this dict.
-        // Each path's IEntryStatistics.GetEntry is in-memory after
-        // the first hit, so this is fast even for big entries.
+        // After Phase B, TotalBytes is now real. Push the final
+        // formatted size once more so the UI is in sync.
+        if (line is not null)
+            line.Size = result.FormattedSize;
+    }
+
+    // Phase C — per-path detail (file/dir, size) for one entry's
+    // ScanResult. Pure cache write into _pathEntries. No UI render
+    // here; Phase D's click handler reads from the cache.
+    private async Task AnalyzeEntryPathsAsync(ScanResult result, CancellationToken token)
+    {
         _pipelinePhase = "Analyzing files…";
         await RunPhaseCAsync(result, token);
+    }
 
-        // Re-render visible rows from cache (filtered by selection).
-        RefreshVisibleResultLines();
+    // Composite helper: all 3 phases for one entry. Used by single-
+    // entry paths (AnalyzeSingleEntryAsync, EnsureEntryScanAsync)
+    // that have nothing to batch.
+    private async Task<ScanResult> AnalyzeEntryAllPhasesAsync(
+        CleanerEntry entry,
+        IProgress<string>? progress,
+        IProgress<SizeProgress>? sizeProgress,
+        bool keepDetailSelection,
+        CancellationToken token = default)
+    {
+        var result = await ScanEntryPathsAsync(entry, progress, token);
+        await ComputeEntrySizesAsync(result, sizeProgress, token);
+        await AnalyzeEntryPathsAsync(result, token);
 
-        if (keepDetailSelection && line is not null)
+        if (keepDetailSelection &&
+            _entryToLine.TryGetValue(entry, out var line))
             SelectedResultLine = line;
 
         _pipelinePhase = "";
@@ -1051,7 +1136,7 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
         if (existing is not null) return existing;
 
         StatusText = ResourceService.Fmt("St_EntryScanningProgress", entryVm.Name);
-        return await AnalyzeEntryInternalAsync(entryVm.Entry, progress, keepDetailSelection: false, sizeProgress: null);
+        return await AnalyzeEntryAllPhasesAsync(entryVm.Entry, progress, sizeProgress: null, keepDetailSelection: false);
     }
 
     // Shared clean loop; used by single-entry, category, and full RunCleaner flows.
