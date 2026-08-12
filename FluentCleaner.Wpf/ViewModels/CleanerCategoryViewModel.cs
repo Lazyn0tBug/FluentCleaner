@@ -86,6 +86,7 @@ public partial class CleanerCategoryViewModel : ObservableObject
     public CleanerCategoryViewModel(string name)
     {
         Name = name;
+        IsExpanded = false;    // Round 6.4: per user spec — don't auto-expand even for the first category. User wanted the tree collapsed; clicking the expander chevron is the explicit gesture.
         Actions = new ObservableCollection<PageAction>
         {
             new(ResourceService.Get("MenuSelectAll"),      () => SelectAllCommand.Execute(null)),

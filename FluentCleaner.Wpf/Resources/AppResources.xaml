@@ -1,7 +1,8 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:sys="clr-namespace:System;assembly=mscorlib"
-                    xmlns:conv="clr-namespace:FluentCleaner.Converters">
+                    xmlns:conv="clr-namespace:FluentCleaner.Converters"
+                    x:Class="FluentCleaner.Resources.AppResources">
 
     <!-- App-wide value converters. Reference from XAML as {StaticResource BoolToVisibility} -->
     <conv:BoolToVisibilityConverter x:Key="BoolToVisibility" />
@@ -35,6 +36,15 @@
     <Style x:Key="PageActionMenuItemStyle" TargetType="MenuItem">
         <Setter Property="Header" Value="{Binding Label}" />
         <Setter Property="IsEnabled" Value="{Binding IsEnabled}" />
+        <!-- Round 6.4 fix-up: wire Click to the PageAction's OnClick lambda.
+             Earlier the style only set Header/IsEnabled; clicking the menu
+             item did nothing because nothing routed Click to the action.
+             The static handler reads the MenuItem's DataContext (which
+             is the PageAction) and invokes its OnClick. EventSetter
+             requires a static handler — instance methods can't be
+             referenced from a ResourceDictionary. -->
+        <EventSetter Event="MenuItem.Click"
+                     Handler="OnPageActionClick" />
         <Style.Triggers>
             <DataTrigger Binding="{Binding Label}" Value="">
                 <Setter Property="Template">

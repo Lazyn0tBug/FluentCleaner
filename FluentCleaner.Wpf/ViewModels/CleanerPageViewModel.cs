@@ -818,7 +818,10 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
 
         if (isFirst)
         {
-            catVm.IsExpanded = true;
+            // Round 6.4: per user spec — first category is selected by
+            // default but the tree stays collapsed. The user explicitly
+            // clicks the expander chevron to see the entries. We removed
+            // the IsExpanded = true line that Round 6.1b added.
             if (saved.Count == 0)
                 catVm.IsSelected = true;   // fresh load — propagate to entries
         }
