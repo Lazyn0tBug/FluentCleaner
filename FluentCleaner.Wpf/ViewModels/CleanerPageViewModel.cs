@@ -1387,7 +1387,15 @@ public partial class DetailLine : ObservableObject
     // Live metadata for data rows. Headers leave these at defaults.
     [ObservableProperty] private bool      _isFile;
     [ObservableProperty] private bool      _isDirectory;
-    [ObservableProperty] private long      _sizeBytes;
+    // Round 6.7 fix: NotifyPropertyChangedFor tells the source generator
+    // to also call OnPropertyChanged(nameof(SizeFormatted)) whenever
+    // _sizeBytes is set. Without it, the XAML `Text="{Binding SizeFormatted}"`
+    // never refreshes — SizeFormatted is a get-only computed property
+    // and the [ObservableProperty] generator only fires property
+    // change notifications for the field's own name.
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SizeFormatted))]
+    private long _sizeBytes;
     [ObservableProperty] private PathState _state = PathState.Loading;
 
     public string SizeFormatted => ScanResult.FormatBytes(SizeBytes);
