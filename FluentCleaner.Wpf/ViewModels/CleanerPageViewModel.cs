@@ -403,35 +403,96 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
     // --- All entries --------------------------------------------------------
 
     // Full scan over whatever is currently checked.
+    //
+    // 2-stage × 3-round pipeline (per user spec):
+    //   Stage 1 (selected categories):   A → B → C    render
+    //   Stage 2 (unselected categories): A → B → C    cache only
+    //
+    // The pipeline body runs on a thread-pool task (Task.Run) so the
+    // UI thread stays free. Status text and per-line size come back
+    // to the UI thread via IProgress<T> — the Progress<T> is created
+    // on the UI thread (VM ctor) so its captured SynchronizationContext
+    // is the UI dispatcher; .Report auto-marshals.
+    //
+    // Cache writes (_lastScan, _entryToLine) are guarded by a lock:
+    //   - Background thread is the sole writer (single producer)
+    //   - UI thread reads via IProgress callbacks (single consumer)
+    //   - ObservableCollection writes (ResultLines) must happen on the
+    //     UI thread; RefreshVisibleResultLines is invoked from the
+    //     pipeline's outer try/finally so it always runs on the UI
+    //     thread.
     [RelayCommand(CanExecute = nameof(CanAnalyze))]
     private async Task AnalyzeAsync()
     {
-        // Analyze only what is currently checked in the left pane.
-        var selected = GetSelectedEntries();
-        if (selected.Count == 0) { StatusText = ResourceService.Get("St_NothingSelected"); return; }
+        // Per-category selection drives both stages:
+        //   - Selected: render
+        //   - Unselected: cache only
+        // Per-entry IsSelected still matters for Clean (which entries
+        // to actually delete) but not for Analyze.
+        var selectedEntries   = GetSelectedCategoryEntries();
+        var unselectedEntries = GetUnselectedCategoryEntries();
+
+        if (selectedEntries.Count == 0 && unselectedEntries.Count == 0)
+        {
+            StatusText = ResourceService.Get("St_NothingSelected");
+            return;
+        }
 
         BeginResultsRun(ResourceService.Get("St_Scanning"));
-
         var cts = BeginScan();
+
+        // IProgress<PipelineProgress> auto-marshals to the UI context
+        // captured at construction (the VM ctor runs on the UI thread).
+        var pipelineProgress = new Progress<PipelineProgress>(OnPipelineProgress);
+        var sizeProgress = new Progress<SizeProgress>(sp =>
+        {
+            // Per-line size update — runs on the UI thread. SizeProgress
+            // carries the path (not entry); the matching line is found
+            // by path. Phase B fires this once per file.
+            lock (_entryToLine)
+            {
+                foreach (var kv in _entryToLine)
+                {
+                    if (kv.Value.Result?.FilesToDelete.Contains(sp.Path) == true)
+                    {
+                        kv.Value.Size = ScanResult.FormatBytes(sp.SizeBytes);
+                        break;
+                    }
+                }
+            }
+        });
 
         try
         {
-            long totalBytes = 0; int totalFiles = 0; int totalReg = 0; int done = 0;
-            int total = selected.Count;
-            var progress = new Progress<string>(msg =>
-                StatusText = msg);             //live percent + entry name
-
-            foreach (var entry in selected)
+            // Run the 2-stage × 3-round pipeline on a thread-pool task.
+            // The await chain inside Task.Run stays on the thread pool
+            // (no SynchronizationContext captured inside Task.Run).
+            // The IProgress<T> callbacks above are the only way the
+            // background work reaches the UI.
+            await Task.Run(async () =>
             {
-                var result = await AnalyzeEntryInternalAsync(entry, progress, keepDetailSelection: false, sizeProgress: null, cts.Token);
-                totalBytes += result.TotalBytes;
-                totalFiles += result.FilesToDelete.Count;
-                totalReg   += result.RegistryToDelete.Count;
-                TotalSize    = ScanResult.FormatBytes(totalBytes);                      //live size counter
-                ScanProgress = ++done * 100.0 / total;                                  //progress per entry
-            }
-            SortResultLinesBySize(descending: true);  //biggest entries first
-            StatusText = ResourceService.Fmt("St_ScanComplete", totalFiles, totalReg, TotalSize);
+                // Stage 1: selected categories. 0% → 50% of progress.
+                if (selectedEntries.Count > 0)
+                {
+                    await RunThreeRoundsAsync(
+                        selectedEntries, progressBase: 0.0,
+                        totalSpan: 50.0,
+                        sizeProgress: sizeProgress,
+                        pipelineProgress: pipelineProgress,
+                        token: cts.Token);
+                }
+
+                // Stage 2: unselected categories. 50% → 100% of progress.
+                if (unselectedEntries.Count > 0)
+                {
+                    await RunThreeRoundsAsync(
+                        unselectedEntries, progressBase: 50.0,
+                        totalSpan: 50.0,
+                        sizeProgress: sizeProgress,
+                        pipelineProgress: pipelineProgress,
+                        token: cts.Token);
+                }
+            }, cts.Token);
         }
         catch (OperationCanceledException)
         {
@@ -440,8 +501,145 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
         }
         finally
         {
+            // Back on the UI thread (the Task.Run continuation is
+            // captured on the original SynchronizationContext at the
+            // await point — the UI dispatcher).
+            SortResultLinesBySize(true);
+            UpdateTotalsFromLastScan();
+            ScanProgress = 100;
+            if (!cts.IsCancellationRequested)
+            {
+                int totalFiles = _lastScan.Sum(r => r.FilesToDelete.Count);
+                int totalReg   = _lastScan.Sum(r => r.RegistryToDelete.Count);
+                StatusText = ResourceService.Fmt(
+                    "St_ScanComplete", totalFiles, totalReg, TotalSize);
+            }
             _cts   = null;
             IsBusy = false;
+        }
+    }
+
+    // One batched 3-round pass: A then B then C for the given entry
+    // list. progressBase + totalSpan express where in the overall
+    // progress bar this batch lives (e.g. 0/50 for stage 1, 50/50
+    // for stage 2). The pipeline body is single-flight per batch:
+    // A for all entries, then B for all, then C for all.
+    //
+    // Runs on a thread-pool task inside Task.Run. The supplied
+    // IProgress<T> handles UI marshaling for status text + per-line
+    // size. Cache writes (_lastScan, _entryToLine) are guarded by a
+    // lock; the UI thread reads them via the IProgress callbacks
+    // and via RefreshVisibleResultLines (called from the outer
+    // try/finally on the UI thread).
+    private async Task RunThreeRoundsAsync(
+        List<CleanerEntry> entries,
+        double progressBase,
+        double totalSpan,
+        IProgress<SizeProgress> sizeProgress,
+        IProgress<PipelineProgress> pipelineProgress,
+        CancellationToken token)
+    {
+        if (entries.Count == 0) return;
+
+        // Phase A — list every entry's files.
+        var results = new List<ScanResult>(entries.Count);
+        for (int i = 0; i < entries.Count; i++)
+        {
+            if (token.IsCancellationRequested) return;
+            var result = await ScanEntryPathsCoreAsync(entries[i], token);
+            results.Add(result);
+            // Cache writes on the background thread. The lock makes
+            // the read in OnSizeProgress + RefreshVisibleResultLines
+            // wait briefly if the pipeline is mid-write.
+            lock (_lastScan)
+                _lastScan.Add(result);
+            var line = new ScanResultLine(
+                result.Entry.Name,
+                result.FilesToDelete.Count,
+                result.RegistryToDelete.Count,
+                result.FormattedSize,
+                result);
+            lock (_entryToLine)
+                _entryToLine[result.Entry] = line;
+            pipelineProgress.Report(new PipelineProgress(
+                "Scanning paths…",
+                progressBase + totalSpan * (i + 1) / entries.Count / 3.0));
+        }
+
+        // Phase B — compute sizes for every entry. Each entry's
+        // size phase streams SizeProgress; the IProgress callback
+        // updates the matching ScanResultLine.Size on the UI thread.
+        for (int i = 0; i < results.Count; i++)
+        {
+            if (token.IsCancellationRequested) return;
+            await ComputeEntrySizesCoreAsync(results[i], sizeProgress, token);
+            pipelineProgress.Report(new PipelineProgress(
+                "Computing sizes…",
+                progressBase + totalSpan * (entries.Count + (i + 1)) / entries.Count / 3.0));
+        }
+
+        // Phase C — per-path detail for every entry. Pure cache
+        // write into _pathEntries (concurrent-safe).
+        for (int i = 0; i < results.Count; i++)
+        {
+            if (token.IsCancellationRequested) return;
+            await AnalyzeEntryPathsCoreAsync(results[i], token);
+            pipelineProgress.Report(new PipelineProgress(
+                "Analyzing files…",
+                progressBase + totalSpan * (2 * entries.Count + (i + 1)) / entries.Count / 3.0));
+        }
+    }
+
+    // Per-phase UI callback. Runs on the UI thread (SynchronizationContext
+    // captured at Progress<T> construction in AnalyzeAsync).
+    private void OnPipelineProgress(PipelineProgress p)
+    {
+        StatusText   = p.PhaseLabel;
+        ScanProgress  = p.Percent;
+    }
+
+    // Snapshot the entries whose category checkbox is checked.
+    // Per-category selection drives Stage 1 of the 2-stage pipeline;
+    // per-entry IsSelected still matters for Clean (which entries to
+    // actually delete when user clicks Clean).
+    private List<CleanerEntry> GetSelectedCategoryEntries() =>
+        Categories.Where(c => c.IsSelected)
+                  .SelectMany(c => c.Entries)
+                  .Select(e => e.Entry)
+                  .ToList();
+
+    private List<CleanerEntry> GetUnselectedCategoryEntries() =>
+        Categories.Where(c => !c.IsSelected)
+                  .SelectMany(c => c.Entries)
+                  .Select(e => e.Entry)
+                  .ToList();
+
+    // "Core" suffix = pure background work, no UI calls. The
+    // 2-stage pipeline runs these on a thread-pool task via Task.Run;
+    // the await chain inside doesn't capture the UI
+    // SynchronizationContext. The VM coordinates via IProgress<T> and
+    // post-pipeline UI updates.
+    private async Task<ScanResult> ScanEntryPathsCoreAsync(
+        CleanerEntry entry, CancellationToken token)
+    {
+        return await _cleaner.AnalyzeAsync(entry, progress: null, token);
+    }
+
+    private async Task ComputeEntrySizesCoreAsync(
+        ScanResult result, IProgress<SizeProgress> sizeProgress,
+        CancellationToken token)
+    {
+        await _cleaner.ComputeSizesAsync(result, sizeProgress, token);
+    }
+
+    private async Task AnalyzeEntryPathsCoreAsync(
+        ScanResult result, CancellationToken token)
+    {
+        foreach (var path in result.FilesToDelete)
+        {
+            if (token.IsCancellationRequested) return;
+            var entry = await _cleaner.AnalyzePathAsync(path, token);
+            if (entry is not null) _pathEntries[path] = entry;
         }
     }
 
@@ -1419,3 +1617,10 @@ public partial class DetailLine : ObservableObject
         State       = PathState.Error;
     }
 }
+
+// Round 6.10: pipeline progress event (status text + percent).
+// Flows from the background-thread pipeline body to the UI thread
+// via IProgress<PipelineProgress>. The progress callback runs on
+// the UI thread (SynchronizationContext captured at Progress<T>
+// construction in AnalyzeAsync).
+public record PipelineProgress(string PhaseLabel, double Percent);
