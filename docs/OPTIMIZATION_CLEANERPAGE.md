@@ -1,6 +1,6 @@
 # Round 6 — CleanerPage Performance Optimization
 
-> **Status**: Draft (pending user confirmation)
+> **Status**: Rounds 6.1-6.5 shipped (PR open); 6.6 (3-scanner pipeline) design locked, awaiting implementation kickoff.
 > **Deciders**: Project author
 > **Branch**: `feature/round-6-cleanerpage-optimization`
 > **Origin**: User-reported; carries forward from the WinForms `OperationsHost` discussion in `docs/PathTrie.md`
@@ -11,117 +11,287 @@ Four CleanerPage operations are time- and resource-heavy on the current WPF buil
 
 | Operation | Where | Cost |
 |---|---|---|
-| **Get categories** | `CleanerPageViewModel.LoadWinapp2Async` (lines 273–302) | Per-entry `DetectionService.IsInstalled` — Win32 registry/disk hit. ~3,721 entries in bundled `Winapp2.ini` × ~21 database categories = blocking cost paid **before** any UI is shown. |
-| **Analyze application** | `CleanerPageViewModel.AnalyzeSingleEntryAsync` (line 493+) + `CleaningService.AnalyzeAsync` (per entry) | Per-entry file enumeration — synchronous over the disk. UI shows aggregate counts only; no streaming. |
+| **Get categories** | `CleanerPageViewModel.LoadWinapp2Async` | Per-entry `DetectionService.IsInstalled` — Win32 registry/disk hit. ~3,721 entries in bundled `Winapp2.ini` × ~21 database categories = blocking cost paid **before** any UI is shown. |
+| **Analyze application** | `CleaningService.AnalyzeAsync` (per entry) | Per-entry file enumeration — synchronous over the disk. UI shows aggregate counts only; no streaming. |
 | **Whitelist filtering** | `CleaningService.BuildExclusions` → `IFolderWhitelist.IsProtected` | Linear prefix scan per file. 21 prefixes today; would scale linearly when user-customizable whitelist lands. |
-| **Size calculation** | `_stats.GetEntry(file).Size` inline during `AnalyzeAsync` | Per-file `FileInfo.Length` syscall. Aggregates take minutes on slow disks when the user just wants the file *count* visible. |
+| **Size calculation** | `_stats.GetEntry(file).Size` | Per-file `FileInfo.Length` syscall. Aggregates take minutes on slow disks when the user just wants the file *count* visible. |
 
 The WinForms branch discussed and partially adopted an incremental-by-category pipeline (see `docs/PathTrie.md`); the WPF branch has not.
 
 ## Goals
 
-1. **First category visible in <1 s** after `LoadWinapp2Async` starts. Subsequent categories stream in without blocking.
-2. **File counts visible immediately** for each analyzed entry; sizes fill in lazily.
-3. **Whitelist check cost drops from O(prefixes) to O(segments)** when the user-customizable whitelist lands.
-4. **No regression** in 268/268 existing tests + clean DI graph (Round 5 contracts unchanged).
+1. **First category visible in <1 s** after `LoadWinapp2Async` starts. Subsequent categories stream in without blocking. *(Achieved in 6.2b.)*
+2. **File counts visible immediately** for each analyzed entry; sizes fill in asynchronously. *(Achieved in 6.1c + 6.4.)*
+3. **Whitelist check cost drops from O(prefixes) to O(segments)** when the user-customizable whitelist lands. *(Deferred — 6.3, see [PathTrie](PathTrie.md).)*
+4. **No regression** in 268/268 existing tests + clean DI graph (Round 5 contracts unchanged). *(Verified after every commit.)*
+5. **Three-scanner single-active pipeline** so I/O contention stays bounded and the user sees the selected category's data first. *(Round 6.6, design locked.)*
 
-## Plan
+## Plan — what shipped, what's next
 
-Three commits. Each is independently shippable + revertable. Round 6.1 must land before 6.2 (it surfaces bugs 6.2 depends on).
+| Round | Title | Commit | Status |
+|---|---|---|---|
+| **6.1** | UI plumbing: category checkbox + auto-select first + async size streaming + selective UI rendering | `de376cb` | ✅ shipped |
+| **6.2** | Structural: parallel INI parsing + per-category pipeline + single-flight cancellation | `cd21f2c` | ✅ shipped |
+| **6.3** | Coalescing: debounced `SelectedEntries` writes + status text coalescing | `b92c166` | ✅ shipped |
+| **6.4** | Three reported bugs fixed: separate list+size, dedupe XAML, add category checkbox | `5c788d6` | ✅ shipped |
+| **6.5** | Menu wiring: `PageAction` Click routed to `OnClick` (per-category menu items work); stop auto-expanding first category | `98bcc04` | ✅ shipped |
+| **6.6** | 3-scanner single-active pipeline: category → pathsize → files; phase 1 selected (render) + phase 2 unselected (cache); phase D on-click with validation-refresh | — | 🔲 next |
 
-### Round 6.1 — Quick wins
+### Round 6.1 — UI plumbing (shipped)
 
-**Scope:** UI plumbing + cheap wins, ~half-day.
+- **`CleanerCategoryViewModel.IsSelected`** ObservableProperty. Toggling propagates to every entry via `partial void OnIsSelectedChanged`. `[...]` menu's SelectAll/SelectNone/SelectDefaults now flow through `IsSelected`. `SetIsSelectedSilent` writes the backing field directly (with `MVVMTK0034` suppressed) for the visual-state-only path.
+- **First category auto-selected on fresh load**, no saved selection. Saved selection still wins per-entry.
+- **`ScanResult.SizeByFile`** + **`SizeProgress`** record. **`ICleaningService.AnalyzeAsync`** gained `IProgress<SizeProgress>?` parameter.
+- **`ScanResultLine`** converted from `record` to `ObservableObject` class so `Size` can update live.
+- **`RefreshVisibleResultLines`** rebuilds `ResultLines` from `_entryToLine`, filtered by `category.IsSelected`.
+- **`AnalyzeCategoryAsync`** scans ALL entries regardless of `IsSelected` (per user's clarified vision: "未选择的内容也会扫描和计算，但不渲染").
 
-| Item | What | Why |
+### Round 6.2 — Structural (shipped)
+
+- **Parallel INI parsing** (S1): `LoadWinapp2Async` uses `Task.WhenAll(filePaths.Select(p => _parser.ParseFileAsync(p)))` instead of sequential `foreach await`.
+- **Per-category pipeline**: `RebuildCategories` splits into `BuildSingleCategory` (pure builder) + sync `RebuildCategories` (search path) + async `StreamBuildCategoriesAsync` (initial-load path). The async variant yields to the dispatcher (`DispatcherPriority.Background`) between categories so the first one renders before the rest finish.
+- **Single-flight cancellation** (`BeginScan()` helper): cancels any in-flight scan/clean and starts a new one.
+
+### Round 6.3 — Coalescing (shipped)
+
+- **Debounced `SelectedEntries` writes** (S3): `RequestSaveSelection()` schedules a 250 ms `DispatcherTimer`; the timer's Tick handler fires one `.Save()` call. In-memory `SelectedEntries` updates synchronously; only the disk write is deferred. `FlushSaveSelection()` retained for shutdown paths.
+- **StatusText coalescing** (S5): `RequestStatusText(text)` writes `_pendingStatusText` and schedules a 50 ms timer; latest wins.
+
+### Round 6.4 — Three reported bugs (shipped)
+
+- **Bug 1 — list + size loaded synchronously**: Split `ICleaningService.AnalyzeAsync` into Phase A (list, no size I/O) + Phase B (sizes, streamed via `SizeProgress`). Periodic `Task.Yield` in Phase B so the `IProgress<T>` callback fires + UI repaints. Periodic access to `File.Exists` removed — files that vanished between phases are now honestly reported with size 0 (Clean step surfaces the error).
+- **Bug 2 — duplicate `TextBlock Text="{Binding Size}"` in `ScanResultLine` DataTemplate**: removed the first; second is the intended display.
+- **Bug 3 — no category checkbox in UI**: added `CheckBox` in `Expander.Header` Grid (column 0, before the Name TextBlock). Button column shifted from 1 to 2. `IsChecked="{Binding IsSelected, Mode=TwoWay}"` binds to `CleanerCategoryViewModel.IsSelected`.
+
+### Round 6.5 — Menu wiring + no auto-expand (shipped)
+
+- **Per-category `[...]` menu items (SelectAll/None/Defaults, Analyze, Clean) now work.** Root cause: `PageActionMenuItemStyle` set `Header` and `IsEnabled` but never wired `Click`. Fix: `EventSetter` on `MenuItem.Click` → `AppResources.OnPageActionClick` (instance method on the XAML's code-behind; reads `MenuItem.DataContext` as `PageAction` and invokes `OnClick`). Required creating `AppResources.xaml.cs` as the XAML's code-behind.
+- **First category no longer auto-expands.** Removed `IsExpanded = true` from `BuildSingleIsSelected`. The constructor was already default-false.
+
+---
+
+## Round 6.6 — 3-scanner single-active pipeline (design)
+
+### Architecture
+
+Three scanners, **only one active at a time**. Others wait (or enqueue if user toggles mid-scan). Avoids I/O contention; gives the user a clear "what's happening now" status.
+
+```
+┌─ Phase 1 (selected categories) ────────────────────────────────────┐
+│ ┌─ category ─► render paths (ResultLines visible)                  │
+│  ┌─ pathsize ─► render sizes live for selected paths             │
+│  ┌─ files    ─► cache _pathEntries for selected paths             │
+└────────────────────────────────────────────────────────────────────┘
+   │
+   ▼ (pipeline continuation, single CTS)
+┌─ Phase 2 (unselected categories) ──────────────────────────────────┐
+│  ┌─ category ─► cache only                                          │
+│  ┌─ pathsize ─► cache only                                          │
+│  ┌─ files    ─► cache _pathEntries for unselected paths           │
+└────────────────────────────────────────────────────────────────────┘
+   │
+   ▼
+ScannerState.Idle
+   │
+   ▼ (on user click — Phase D, parallel to pipeline)
+┌─ Phase D ────────────────────────────────────────────────────────┐
+│  load _pathEntries[clickedPath]                                   │
+│  ValidatePathAsync(clickedPath) ─► exists?                       │
+│     ├─ yes: render DetailLines immediately                        │
+│     └─ no:  invalidate _pathEntries[clickedPath], schedule       │
+│             single-path Phase C re-run, then render               │
+└────────────────────────────────────────────────────────────────────┘
+```
+
+### Design decisions
+
+| Decision | Choice | Rationale |
 |---|---|---|
-| **6.1a — Per-category SelectAll/None verify** | Trace the XAML `ContextMenu` binding on category rows. Currently `CleanerCategoryViewModel:22-24` defines `SelectAllCommand/None/Defaults` but the Page's `PageActions` collection at `CleanerCategoryViewModel:30-46` builds its own using `MenuSelectAll` etc. If the UI binds the category ContextMenu to `PageActions` instead of `CleanerCategoryViewModel.Actions`, the per-category commands never fire — user reports "they don't work." | Either confirms working or surfaces a real bug. |
-| **6.1b — Category-level checkbox** | Add `[ObservableProperty] bool _isSelected` on `CleanerCategoryViewModel`. Toggle handler delegates to `SelectAllCommand/NoneCommand`. XAML binds the new property. | User-visible convenience; matches the [...] menu semantics. |
-| **6.1c — Defer size calculation** | Split `AnalyzeAsync` into two passes: (1) enumerate files, populate `FilesToDelete`, **skip** size; (2) background `SizePassAsync` that walks `FilesToDelete` and fills `TotalBytes`. UI binds `ScanResultLine.FileCount` (immediate) and `ScanResultLine.SizeBytes` (lazy). | Decouples fast enumeration from slow stat calls. User sees "1,204 files" instantly, sizes fill in. |
+| Scanner scope | **One scanner at a time** | Avoids I/O contention on HDD; SSD parallelism isn't worth the complexity. |
+| Pipeline phase ordering | **Phase 1 selected → Phase 2 unselected → Idle** | User mental model: "I see selected first; rest caches in the background." |
+| Cancellation | **Single CTS per pipeline run** | Simpler than per-stage CTS; user toggle sets new, queues restart. |
+| Queue on user toggle mid-pipeline | **Yes — flag-based** | `BeginScan()` cancels current, sets `_phase2Pending`. Pipeline checks the flag at each stage boundary. |
+| Phase D validation | **`File.Exists` on click, async** | One cheap syscall; if missing, invalidate cache + re-run Phase C for that single path. |
+| Cache storage | **In-memory for all three caches** | Session-scoped work; disk cache adds invalidation complexity without reward. See [Cache decisions](#cache-decisions). |
 
-**Files touched:** `CleanerCategoryViewModel.cs`, `CleanerEntryViewModel.cs`, `CleaningService.cs` (`ICleaningService.AnalyzeAsync` returns `ScanResult` — interface change), `CleanerPage.xaml` (checkbox column), `CleanerPageViewModel.cs` (size pipeline wiring).
+### Data shapes
 
-### Round 6.2 — Incremental by-category pipeline
+```newcsharp
+// New in Core/Models/ScanResult.cs
+public record PathEntry(string Path, bool IsFile, bool IsDirectory, long SizeBytes);
+// ChildCount deliberately omitted in v1 — saves a full directory enumeration per folder. Folder listing is a separate drill-down (future round).
 
-**Scope:** ~1–2 days. The structural change.
+// DetailLines as ObservableObject (same pattern as Round 6.1c's ScanResultLine)
+public partial class DetailLine : ObservableObject {
+ public string Path { get; }
+    public bool   IsFile    { get; }
+    public bool   IsDir     { get; }
+    public long   SizeBytes { get; set; }
+    public string SizeFormatted => FormatBytes(SizeBytes);
+    public PathEntryState State { get; set; }   // Pending | Loaded | Error
+}
+```
 
-| Phase | What | Cost |
+### Service additions
+
+```newcsharp
+// ICleaningService.cs
+Task<PathEntry> AnalyzePathAsync(string path, CancellationToken token = default);
+Task<bool>      ValidatePathAsync(string path, CancellationToken token = default);
+```
+
+### VM state machine
+
+```newcsharp
+public enum ScannerState { Idle, ScanningCategory, ScanningSize, ScanningFiles }
+[ObservableProperty] private ScannerState _scannerState = ScannerState.Idle;
+
+public string ScannerLabel => _scannerState switch {
+ ScannerState.Idle            => "",
+ ScannerState.ScanningCategory => "Scanning paths…",
+    ScannerState.ScanningSize     => "Computing sizes…",
+    ScannerState.ScanningFiles    => "Analyzing files…",
+};
+```
+
+### Pipeline implementation sketch
+
+```newcsharp
+private async Task RunScannerPipelineAsync()
+{
+    // Phase 1: selected
+    foreach (var entry in SelectedEntries())
+        {
+            SetScannerState(ScannerState.ScanningCategory);
+            await ScanCategoryPathsAsync(entry);   // + render selected paths
+        }
+    foreach (var path in SelectedPaths())
+        {
+            SetScannerState(ScannerState.ScanningSize);
+            await ComputeSizeAsync(path);          // + render selected sizes live
+        }
+    foreach (var path in SelectedPaths())
+        {
+            SetScannerState(ScannerState.ScanningFiles);
+            await AnalyzeFileAsync(path);          // cache only
+        }
+
+    // Phase 2: unselected (only after Phase 1 fully done)
+    foreach (var entry in UnselectedEntries())
+        {
+            SetScannerState(ScannerState.ScanningCategory);
+            await ScanCategoryPathsAsync(entry);   // cache only
+        }
+    // ... same for pathsize + files ...
+
+    SetScannerState(ScannerState.Idle);
+}
+```
+
+The "single active" property falls out of the synchronous `foreach` loops — the next scanner can't start until the previous returns.
+
+### Cache decisions
+
+**In-memory for all three caches**:
+
+| Criterion | In-memory | Disk file |
 |---|---|---|
-| **Parse** | `LoadWinapp2Async` (renamed `LoadWinapp2AndStreamAsync`): parse all INI files via `Task.WhenAll`, dedup by name. ~1 s for bundled DB. | CPU only |
-| **Stream** | For each category (sequentially): `IsInstalled` filter for that slice → build `CleanerCategoryViewModel` → push to UI → invoke Analyze per selected entry → update `ScanResultLines`. UI thread only receives VM updates (Dispatcher). | Win32 hit per entry in the slice; one slice at a time |
-| **First-category auto** | First category `IsExpanded = true`, entries auto-selected (WinForms precedent: matches user mental model of "I came here to clean something"). | Free |
-| **Cancellation** | `CancellationToken` on the Analyze pipeline; switching categories cancels in-flight work. Currently `AnalyzeAsync` accepts a token but the UI never passes one (`CleanerPageViewModel.cs:493` uses `default`). | Negligible code change; large UX win when a category is huge |
+| Access latency | µs (dict lookup) | ms (file I/O + deserialize) |
+| Survives app close | No | Yes |
+| Survives app upgrade | No | No (schema changes anyway) |
+| Invalidation complexity | Reset on rescan | Reset + file delete on upgrade |
+| Memory cost | ~100 bytes/PathEntry × clicked paths | ~0 RAM, but I/O |
+| Worst case | 100K clicked paths → ~10MB | — |
 
-**Files touched:** `CleanerPageViewModel.cs` (major restructure of `LoadWinapp2Async`), `CleanerCategoryViewModel.cs` (auto-expand + IsSelected), `CleaningService.cs` (streaming-friendly return type — `IAsyncEnumerable<ScanResultLine>` instead of `ScanResult`).
+**Why in-memory wins**:
+1. Phases are session-scoped — user refreshes each session; stale cross-session data is risky on upgrade.
+2. Phase D's whole point is *instant* click — file I/O on click defeats the "from cache, render" guarantee.
+3. Invalidation is trivial — `_pathEntries.Clear()` on rescan. No "is this cache file from an old version?" check.
+4. Memory is bounded by user behavior — cache size = paths the user actually clicked, not paths we pre-scanned.
 
-### Round 6.3 — PathTrie (deferred to user-customizable whitelist)
+When disk would win (not now): if we wanted to ship "Resume where you left off" — restore last scan + path cache on app launch. That's a future feature.
 
-**Scope:** Design now, implement only when the prefix count grows past ~100 (today: 21).
+### Cancellation contract
 
-The `PathTrie.md` design is sound. Rationale to defer:
-- Current `BuiltInSystemWhitelist` has 21 prefixes → linear scan is faster than trie (trie pays for `string` allocation per segment lookup).
-- Once `WhitelistEntry` becomes user-editable (ADR §Consequences), the count grows and trie wins.
-- Keep `PathTrie.md` as the design doc; implement in the round that introduces user whitelist.
+- User toggles selection while pipeline running → `BeginScan()` is called; current CTS cancels; new pipeline starts from scratch
+- User clicks Cancel button → cancels current pipeline (all stages)
+- Phase D validation miss → does NOT cancel the pipeline; just invalidates one cache entry
 
-**Pre-work this round:** keep `PathTrie` out of Core to avoid unused infrastructure.
+### Files touched (Round 6.6)
 
-## Additional suggestions (not in user's list)
+- `ICleaningService.cs` — add `AnalyzePathAsync`, `ValidatePathAsync`
+- `CleaningService.cs` — implement both
+- `Core/Models/ScanResult.cs` — add `PathEntry` record
+- `CleanerPageViewModel.cs` — `ScannerState`, `_pathEntries`, pipeline orchestration, Phase D handler
+- `CleanerPage.xaml.cs` — wire DetailLines to the new state
+- `CleanerPage.xaml` — DetailLines template updated
+- Tests: add tests for `AnalyzePathAsync` (FakeEntryStatistics stub for ChildCount-free path)
 
-While reading the code I noticed a few wins that fit the same theme:
+### Verification (Round 6.6)
 
-### S1. Parallel INI parsing (Round 6.2 freeby)
+Each step ships when:
+1. `dotnet build` 0 errors
+2. `dotnet test` ≥ current 268 green
+3. Phase 1 selected render verified (ResultLines populates)
+4. Phase 2 unselected cache verified (`_pathEntries` populated; nothing visible)
+5. Phase D click loads from cache in <50 ms; validation miss triggers single-path refresh
+6. DI smoke test still resolves all 13 services + 4 VMs (Round 5 contract)
 
-`LoadWinapp2Async` already iterates `foreach (var path in filePaths) allEntries.AddRange(await _parser.ParseFileAsync(path));` — sequential awaits. With Winapp2.ini + Winapp3.ini + custom path, parse time is small but the await chain is unnecessarily serial. `await Task.WhenAll(filePaths.Select(p => _parser.ParseFileAsync(p)))` parallelizes the CPU-bound parse. Net win: trivial for 3 DBs, real for users with many custom DBs.
-
-### S2. Stream results into UI (after 6.2)
-
-Once Analyze is `IAsyncEnumerable<ScanResultLine>`, the UI doesn't need to wait for "all files in entry" before showing the entry. Each file yields as it's found. User sees results trickle in instead of waiting for the full entry. Composes naturally with 6.2.
-
-### S3. Batch SelectedEntries writes
-
-`SaveEnabledState` (line ~897) writes to settings on every entry's IsSelected toggle. With 1,200 selected entries and a user clicking "Select None", this fires 1,200 writes. Coalesce via a debounced dispatcher timer (250 ms). Free with existing infrastructure.
-
-### S4. Cache DetectionService results
-
-`IsInstalled` per entry is repeated on every page load. The result depends only on registry keys that change on app install/uninstall (rare). Cache by entry name + ETW tick. Trivial to add; could pay off for users who reload the Cleaner page frequently.
-
-### S5. StatusText granularity
-
-`StatusText` is one string; rapid updates can thrash the UI. Coalesce similarly to S3.
-
-### S6. Cancellation token plumbing
-
-Not just for category switching — the global `_cts` already exists (`CleanerPageViewModel.cs:39`). Thread it through to all Analyze paths so Cancel button actually cancels in-flight work, not just the next one. (Round 6.2 should land this.)
-
-## Risks
+### Risks
 
 | Risk | Mitigation |
 |---|---|
-| **`ICleaningService.AnalyzeAsync` interface change** in 6.1c breaks existing callers (SilentRunner, CliCleanerModule). | Change signature to `Task<AnalyzeResult>` where `AnalyzeResult { ScanResult, IAsyncEnumerable<FileEntry> Sizes }`. Update 3 call sites + DI smoke test. |
-| **Per-category pipeline** in 6.2 doubles complexity of `LoadWinapp2Async`. | Keep the old method as a fallback for tests; new method is the production path. |
-| **Per-category checkbox** conflicts with entry-level IsSelected semantics. | Document the contract: category `IsSelected = true` means "all entries selected"; binding is two-way; entry toggles re-evaluate category state. |
-| **PathTrie** is wrong if 99% of paths don't share prefixes. | Defer until data shows it's worth it. |
-| **First-category auto** surprises users who want to choose. | Make it configurable in settings (`AutoSelectFirstCategory`, default true). |
+| Pipeline gets stuck in a stage due to I/O hang | Single CTS with periodic `token.ThrowIfCancellationRequested()` between iterations of each stage loop. Cancel button cancels the entire pipeline. |
+| `PathEntry` cache grows unbounded | Cap at ~10K entries with LRU eviction (deferred — likely unnecessary in practice). |
+| Phase D validation miss in a tight loop | Phase D re-trigger is per-click; no batching needed. |
+| The "single active" rule + the existing per-entry Analyze path collide | Round 6.5 already merged category-level scan with per-entry `AnalyzeAsync`. Round 6.6 replaces per-entry with per-path inside the same scanner loop. |
+
+---
+
+## Additional suggestions (status)
+
+### Shipped
+- **S1** Parallel INI parsing — landed in 6.2a.
+- **S3** Debounced `SelectedEntries` writes — landed in 6.3.
+- **S5** StatusText coalescing — landed in 6.3.
+
+### Deferred
+- **S2** Stream results into UI — landed in 6.1c (per-file `SizeProgress`) and 6.4 (Phase A + B split).
+- **S4** Cache `DetectionService.IsInstalled` per entry — ETW tick invalidation adds complexity; not pursued.
+- **S6** Cancellation plumbing — landed in 6.2c as `BeginScan()` helper. Round 6.6 extends it to the pipeline state machine.
+
+---
 
 ## Out of scope (deferred)
 
 - ✗ UI redesign of category tree (Pan/zoom) — separate round
 - ✗ Replacing ObservableCollection with `IReadOnlyList` for less UI thrash — depends on perf measurements
-- ✗ Removing `AppSettings.Instance` from `App.xaml.cs` bootstrap — orthogonal to this round
+- ✗ Removing `AppSettingsInstance` from `App.xaml.cs` bootstrap — orthogonal to this round
 - ✗ Full async-lifetime scopes for DI — Round 5 explicitly out-of-scope
+- ✗ PathTrie (Round 6.3 in original plan) — wait for user whitelist to land
+- ✗ Folder drill-down (Phase E) — Phase D's `ChildCount` deferred; full child listing is a separate round
+- ✗ Disk-backed path cache — not pursuing without a "Resume where you left off" feature
 
-## Verification
+---
+
+## Verification (cumulative across 6.1–6.6)
 
 Each round ships when:
 1. `dotnet build` 0 errors
-2. `dotnet test` ≥ current 268 green
-3. Manual timing: first category visible < 1 s, full load < 5 s on bundled DB
-4. Per-category SelectAll/None demonstrated in UI
-5. DI smoke test still resolves all 13 services + 4 VMs (Round 5 contract)
+2. `dotnet test` ≥ 268 green (incremented to 268 after 6.1 with the new tests)
+3. Manual timing: first category visible < 1 s; full pipeline < 5 s on bundled DB
+4. Per-category menu (`SelectAll/None/Defaults`) demonstrated working
+5. Phase 1 / Phase 2 / Phase D demonstrated via UI pass
+6. DI smoke test still resolves all 13 services + 4 VMs
 
-## Open questions (your call)
+## Open questions (resolved)
 
-1. **6.1a repro?** Do you have a specific repro for "SelectAll/None don't work" — or did you observe behavior suggesting it? Shapes the fix size.
-2. **Auto-select first category on load?** WinForms precedent says yes. Settings toggleable, default on.
-3. **Size calculation visibility during compute?** Visible-during (sizes fill in) vs only-after (size appears once entry's done). My recommendation: visible-during — feels faster even when wall-clock is identical.
-5. **PathTrie now or later?** My recommendation: later (when user whitelist lands). Confirm.
+1. **6.1a repro**: User confirmed no specific repro; treated as feature add (landed in 6.5).
+2. **Auto-select first category**: Yes, default-on, no setting (landed in 6.1b, removed in 6.5 per user).
+3. **Size visibility**: visible-during-compute, streamed (landed in 6.1c; refined in 6.4 to Phase A + B split).
+4. **PathTrie**: later, when user whitelist lands.
+5. **Round 6.6 phase4 scope**: lazy compute + cache (Option C).
+6. **Round 6.6 cache storage**: in-memory.
+7. **Round 6.6 scanner scope**: all categories' paths, render-selected-first.
+9. **Validation on click**: every click; no debounce.
+10. **Phase 2 sequential after Phase 1**: yes (single-active rule).
