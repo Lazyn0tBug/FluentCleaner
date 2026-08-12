@@ -128,23 +128,19 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
     private bool _isBusy;                                               // locked while a scan or clean is running
     public string ProgressLabel => $"{ScanProgress:0}%";                                                                   // text next to progress bar
 
-    // Round 6.6: 3-scanner state machine. The pipeline moves through
-    // these in order: Category → Size → Files. Bound to the status bar
-    // via ScannerLabel below. Single-flight — BeginScan() (Round 6.2c)
-    // resets the active stage to Idle before starting the next pipeline.
+    // Round 6.6b-fixup: dropped the ScannerPhase/ScannerState enum +
+    // SetScannerState helper. The 3-stage pipeline is a single string
+    // the pipeline sets before each phase. The status bar binds to
+    // PipelinePhase directly — no label mapping. The string itself
+    // is the human-readable label ("Scanning paths…" / "Computing
+    // sizes…" / "Analyzing files…").
     //
-    // Named `ScannerPhase` (not `ScannerState`) to avoid the source-
-    // generator collision with the [ObservableProperty] backing field
-    // `_scannerState` which auto-generates a `ScannerState` property.
-    public enum ScannerPhase { Idle, ScanningCategory, ScanningSize, ScanningFiles }
-    [ObservableProperty] private ScannerPhase _scannerState = ScannerPhase.Idle;
-    public string ScannerLabel => _scannerState switch
-    {
-        ScannerPhase.Idle             => "",
-        ScannerPhase.ScanningCategory => "Scanning paths…",
-        ScannerPhase.ScanningSize     => "Computing sizes…",
-        ScannerPhase.ScanningFiles    => "Analyzing files…",
-    };
+    // Simpler than the state-machine pattern: one field, three
+    // assignments in the pipeline code, no place to forget a
+    // transition. User feedback: state-trigger complexity was a smell
+    // — "需要调整状态触发的复杂性" (need to adjust state-trigger
+    // complexity). Channel-based scheduler / pipeline is simpler.
+    [ObservableProperty] private string _pipelinePhase = "";
 
     // Derived; no own state, everything computed from the observable properties above
     public bool   IsEmpty       => Categories.Count == 0;                          // left panel is empty (nothing loaded yet)
@@ -932,7 +928,7 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
         if (sizeProgress is null) sizeProgress = sizeCallback;
 
         // Phase A: list files (fast, no per-file size I/O).
-        SetScannerState(ScannerPhase.ScanningCategory);
+        _pipelinePhase = "Scanning paths…";
         var result = await _cleaner.AnalyzeAsync(entry, progress, token);
         _lastScan.Add(result);
         UpdateEntrySize(entry, result.FormattedSize);
@@ -958,14 +954,14 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
 
         // Phase B: stream sizes per file. Safe to await even on
         // entries with empty FilesToDelete (the loop is a no-op).
-        SetScannerState(ScannerPhase.ScanningSize);
+        _pipelinePhase = "Computing sizes…";
         await _cleaner.ComputeSizesAsync(result, sizeProgress, token);
 
         // Phase C: per-path detail — populates _pathEntries cache.
         // Phase D's click handler (in 6.6c) reads from this dict.
         // Each path's IEntryStatistics.GetEntry is in-memory after
         // the first hit, so this is fast even for big entries.
-        SetScannerState(ScannerPhase.ScanningFiles);
+        _pipelinePhase = "Analyzing files…";
         await RunPhaseCAsync(result, token);
 
         // Re-render visible rows from cache (filtered by selection).
@@ -974,7 +970,7 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
         if (keepDetailSelection && line is not null)
             SelectedResultLine = line;
 
-        SetScannerState(ScannerPhase.Idle);
+        _pipelinePhase = "";
         return result;
     }
 
@@ -1012,7 +1008,8 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
     }
 
     // Round 6.6: small helper to flip the state machine and notify.
-    private void SetScannerState(ScannerPhase value) => ScannerState = value;
+    // REMOVED in 6.6b-fixup: state machine pattern was overkill (user
+    // feedback). The pipeline just sets _pipelinePhase directly.
 
     // Round 6.1c: rebuild ResultLines from _entryToLine cache, filtered
     // by each entry's parent category's IsSelected. Called after every
