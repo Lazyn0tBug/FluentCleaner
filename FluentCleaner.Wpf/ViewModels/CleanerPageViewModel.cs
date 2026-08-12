@@ -1109,13 +1109,18 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
     }
 
     // Build the detail panel rows from a selected result line.
+    //
+    // Round 6.6c: each path row carries a Phase D state. If the
+    // _pathEntries cache hit, we populate ApplyEntry immediately; if
+    // miss, we mark the row as Loading and fire EnsurePathEntryAsync
+    // to backfill. The State property is observable so the XAML's
+    // "Loading…" placeholder turns into the size once the lookup
+    // returns.
     private void RebuildDetailLines(ScanResultLine? line)
     {
         DetailLines.Clear();
         if (line?.Result is not { } result) return;
 
-        // The detail panel is just a flattened "header + rows" list.
-        // Boring? Yeah, easy to render and reason about? Also yes
         AddDetailGroup(ResourceService.Get("SuffixFiles"),    result.FilesToDelete);
         AddDetailGroup(ResourceService.Get("SuffixRegistry"), result.RegistryToDelete.Select(r => r.ToString()));
     }
@@ -1127,9 +1132,28 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
         if (list.Count == 0) return;
         //header wants a capital;the raw suffix is lowercase for the "3988 files" line
         if (title.Length > 0) title = char.ToUpper(title[0]) + title[1..];
-        DetailLines.Add(new DetailLine($"{title} ({list.Count})", IsHeader: true));
-        foreach (var line in list)
-            DetailLines.Add(new DetailLine(line, IsHeader: false));
+        DetailLines.Add(new DetailLine($"{title} ({list.Count})", isHeader: true));
+        foreach (var path in list)
+        {
+            var dl = new DetailLine(path, isHeader: false, path: path);
+            var cached = GetCachedPathEntry(path);
+            if (cached is not null)
+            {
+                // Cache hit — populate metadata immediately.
+                dl.ApplyEntry(cached);
+            }
+            else
+            {
+                // Cache miss — fire-and-forget async lookup. The
+                // continuation marshals back to the UI thread via the
+                // captured DispatcherSynchronizationContext (we're on
+                // the UI thread when RebuildDetailLines runs).
+                _ = EnsurePathEntryAsync(path).ContinueWith(
+                    t => { if (t.Result is { } e) dl.ApplyEntry(e); else dl.MarkError(); },
+                    TaskScheduler.FromCurrentSynchronizationContext());
+            }
+            DetailLines.Add(dl);
+        }
     }
 
     private void SetAllSelected(bool value)
@@ -1301,7 +1325,60 @@ public partial class ScanResultLine : ObservableObject
         : ResourceService.Get("LabelCleaningComplete");
 }
 
-public record DetailLine(string Text, bool IsHeader)
+// Round 6.6c: DetailLine was a record; converted to ObservableObject
+// so the per-path metadata (file/dir + size) can update live. Same
+// pattern as ScanResultLine in 6.1c.
+//
+// Two kinds of rows share the class:
+//   - Header rows: Text = "Files (1234)" / "Registry (5)", IsHeader=true.
+//     Path/IsFile/SizeBytes are not set.
+//   - Data rows: Text = the path string, IsHeader=false. IsFile/
+//     IsDirectory/SizeBytes populate from the _pathEntries cache
+//     (Round 6.6b). State is Loading until the cache lookup resolves.
+//
+// The XAML template (CleanerPage.xaml) shows the size only on data
+// rows; the State field drives a "Loading…" placeholder when the
+// cache misses and EnsurePathEntryAsync is in flight.
+public partial class DetailLine : ObservableObject
 {
-    public bool IsNotHeader => !IsHeader;
+    public enum PathState { Loading, Loaded, Error }
+
+    public DetailLine(string text, bool isHeader, string path = "")
+    {
+        Text     = text;
+        IsHeader = isHeader;
+        Path     = path;
+    }
+
+    public string Text { get; }
+    public bool   IsHeader   { get; }
+    public string Path       { get; }
+    public bool   IsNotHeader => !IsHeader;
+
+    // Live metadata for data rows. Headers leave these at defaults.
+    [ObservableProperty] private bool      _isFile;
+    [ObservableProperty] private bool      _isDirectory;
+    [ObservableProperty] private long      _sizeBytes;
+    [ObservableProperty] private PathState _state = PathState.Loading;
+
+    public string SizeFormatted => ScanResult.FormatBytes(SizeBytes);
+
+    // Round 6.6: Phase D lookup. Caller passes the PathEntry from
+    // either the _pathEntries cache hit OR the async EnsurePathEntryAsync
+    // result. Sets all observable fields at once.
+    public void ApplyEntry(PathEntry entry)
+    {
+        IsFile      = entry.IsFile;
+        IsDirectory = entry.IsDirectory;
+        SizeBytes   = entry.SizeBytes;
+        State       = PathState.Loaded;
+    }
+
+    public void MarkError()
+    {
+        IsFile      = false;
+        IsDirectory = false;
+        SizeBytes   = 0;
+        State       = PathState.Error;
+    }
 }
