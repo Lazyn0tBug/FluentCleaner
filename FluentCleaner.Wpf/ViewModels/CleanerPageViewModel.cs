@@ -446,9 +446,18 @@ public partial class CleanerPageViewModel : ObservableObject, IPageActions
         var pipelineProgress = new Progress<PipelineProgress>(OnPipelineProgress);
         var sizeProgress = new Progress<SizeProgress>(sp =>
         {
-            // Per-line size update — runs on the UI thread. SizeProgress
-            // carries the path (not entry); the matching line is found
-            // by path. Phase B fires this once per file.
+            // Round 6.12: cumulative size. Production fires this event
+            // ONCE per result (not per file); sp.SizeBytes is the
+            // Result.TotalBytes for the entry whose path is sp.Path.
+            // We just update the matching line's Size to the cumulative
+            // total — which is what the user expects to see in the
+            // right panel ("Microsoft Edge Caches — 8.5 KB" for 15159
+            // files, not the last-file's 0 bytes).
+            //
+            // The path is the first file in FilesToDelete (set by
+            // production). The lookup walks the cache once per event;
+            // 11 entries × 1 event each = 11 O(n) passes for a full
+            // analyze. Acceptable.
             lock (_entryToLine)
             {
                 foreach (var kv in _entryToLine)

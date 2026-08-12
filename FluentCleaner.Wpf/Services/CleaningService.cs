@@ -281,31 +281,52 @@ private async Task<ScanResult> AnalyzeListAsyncInternal(
 
     // --- Analyze: Phase B (sizes) ----------------------------------
 
-    /* Round 6.1c fix-up: per-file size computation lives in its own
-       phase so the list can render fast and sizes fill in live.
-       One syscall per file — slow for big entries (Firefox Caches
-       ~8,600 files) — but each size is reported via sizeProgress
-       the moment it's known. */
+    /* Round 6.12 fix: use IEntryStatistics.GetFolder for the recursive
+       directory-size calculation. The old per-file GetEntry loop was
+       15,159 individual FileInfo constructions for the Microsoft Edge
+       Caches entry — each one is a syscall. GetFolder walks the tree
+       in a SINGLE BCL enumerator (EnumerateFiles), summing file.Length
+       as it goes. One OS enumerator handles all files in a folder
+       subtree; the per-file stat syscalls happen in batches inside
+       the BCL, not from us.
+
+       The cumulative total lands in Result.TotalBytes, which is
+       the ScanResultLine's source of truth for the visible size.
+       Per-file progress (IProgress<SizeProgress>) is dropped — the
+       line's Size is the cumulative total, not the last file's stat. */
     private async Task ComputeSizesAsyncInternal(
         ScanResult result,
         IProgress<SizeProgress>? sizeProgress,
         CancellationToken token = default)
     {
-        foreach (var file in result.FilesToDelete)
+        // For each FileKey, expand the root path(s) and call GetFolder
+        // for each. GetFolder is sync, so wrap in Task.Run to keep the
+        // caller's thread free (the UI thread is decoupled by the
+        // Task.Run thread-pool task that drives the pipeline).
+        // Result.TotalBytes accumulates across all roots.
+        foreach (var fk in result.Entry.FileKeys)
         {
             if (token.IsCancellationRequested) return;
+            foreach (var root in _expander.ResolvePaths(fk.Path))
+            {
+                if (token.IsCancellationRequested) return;
+                var stats = await Task.Run(() => _stats.GetFolder(root, token), token);
+                if (stats.Exists)
+                    result.TotalBytes += stats.TotalBytes;
+            }
+        }
 
-            var size = _stats.GetEntry(file).Size;
-            result.SizeByFile[file] = size;
-            result.TotalBytes      += size;
-
-            sizeProgress?.Report(new SizeProgress(file, size));
-
-            // Yield periodically so the IProgress callback fires and the
-            // UI repaints. Without this the loop runs to completion
-            // before the UI thread gets a chance to render.
-            if ((result.SizeByFile.Count & 0x3F) == 0)
-                await Task.Yield();
+        // Single fire of progress (vs 15,159 per-file events in the
+        // old loop). The IProgress<SizeProgress> callback updates the
+        // matching ScanResultLine.Size = Result.FormattedSize on the
+        // UI thread, which IS the cumulative total. The Path param is
+        // the first file in FilesToDelete (or empty if none).
+        if (sizeProgress is not null)
+        {
+            var firstPath = result.FilesToDelete.Count > 0
+                ? result.FilesToDelete[0]
+                : string.Empty;
+            sizeProgress.Report(new SizeProgress(firstPath, result.TotalBytes));
         }
     }
 

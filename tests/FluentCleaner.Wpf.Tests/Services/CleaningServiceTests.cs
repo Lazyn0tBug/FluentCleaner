@@ -100,17 +100,17 @@ public class CleaningServiceTests
             .Which.Should().Be((@"C:\App\Cache", "*.*"));
         stats.SetupCalls.Should().BeEmpty("Phase A must not touch stats");
 
-        // Phase B: sizes stream in via the size progress callback.
-        var sizes = new List<SizeProgress>();
-        await svc.ComputeSizesAsync(result, new Progress<SizeProgress>(sizes.Add));
+        // Phase B: cumulative total via IEntryStatistics.GetFolder
+        // (one BCL enumerator, not N per-file syscalls). The fake's
+        // GetFolder aggregates the Setup-ed files under the queried
+        // path; TotalBytes = 100 + 200 = 300, and SetupCalls stays
+        // empty because Phase B no longer calls per-file GetEntry.
+        await svc.ComputeSizesAsync(result, new Progress<SizeProgress>(sizes =>
+            result.TotalBytes = sizes.SizeBytes));  // capture latest cumulative
 
         result.TotalBytes.Should().Be(300);
-        stats.SetupCalls.Keys.Should().BeEquivalentTo(new[]
-        {
-            @"C:\App\Cache\a.tmp",
-            @"C:\App\Cache\b.tmp",
-        });
-        sizes.Should().HaveCount(2);
+        stats.SetupCalls.Should().BeEmpty(
+            "Phase B uses IEntryStatistics.GetFolder, not per-file GetEntry");
     }
 
     [Fact]
